@@ -13,12 +13,12 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
-  # Uncomment for Phase 5 multi-instance scaling
-  # redis:
-  #   image: redis:7-alpine
-  #   restart: unless-stopped
-  #   ports:
-  #     - '6379:6379'
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    command: redis-server --save "" --appendonly no  # in-memory only for pub/sub
 
 volumes:
   pgdata:

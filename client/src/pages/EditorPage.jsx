@@ -7,97 +7,120 @@ import Toolbar from '../components/Toolbar.jsx';
 import ConnectionStatus from '../components/ConnectionStatus.jsx';
 import PresenceBar from '../components/PresenceBar.jsx';
 import HistoryPanel from '../components/HistoryPanel.jsx';
+import ShareModal from '../components/ShareModal.jsx';
 
-function useDebouncedCallback(fn, delay) {
+function useDebounce(fn, delay) {
   const timer = useRef(null);
   const fnRef = useRef(fn);
   fnRef.current = fn;
   return useCallback((...args) => {
-    if (timer.current) clearTimeout(timer.current);
+    clearTimeout(timer.current);
     timer.current = setTimeout(() => fnRef.current(...args), delay);
   }, [delay]);
 }
 
-export default function EditorPage({ docId }) {
-  const { user } = useAuth();
+export default function EditorPage({ docId, theme, setTheme }) {
+  const { user }     = useAuth();
   const { navigate } = useRoute();
-  const editorRef = useRef(null);
+  const editorRef    = useRef(null);
 
-  const [title, setTitle]             = useState('Untitled');
-  const [showHistory, setShowHistory] = useState(false);
+  const [title,         setTitle]         = useState('Untitled');
+  const [docRole,       setDocRole]       = useState('editor');
+  const [showHistory,   setShowHistory]   = useState(false);
+  const [showShare,     setShowShare]     = useState(false);
+  const [activeFormats, setActiveFormats] = useState(new Set());
 
-  const { yXmlFragment, awareness, status, peers } = useCollabDoc(docId, user);
+  const { ydoc, yXmlFragment, awareness, status, peers } = useCollabDoc(docId, user);
 
-  // Load document title
   useEffect(() => {
-    if (!docId || !user) return;
-    fetch(`/api/documents/${docId}`, {
-      headers: { Authorization: `Bearer ${user.token}` },
-    })
-      .then((r) => r.ok ? r.json() : null)
-      .then((d) => { if (d?.document?.title) setTitle(d.document.title); })
+    if (!docId || !user?.token) return;
+    fetch(`/api/documents/${docId}`, { headers: { Authorization: `Bearer ${user.token}` } })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => {
+        if (d?.document?.title) setTitle(d.document.title);
+        if (d?.document?.role)  setDocRole(d.document.role);
+      })
       .catch(() => {});
-  }, [docId, user]);
+  }, [docId, user?.token]);
 
-  const saveTitle = useDebouncedCallback((newTitle) => {
-    if (!newTitle.trim()) return;
-    fetch(`/api/documents/${docId}`, {
+  const saveTitle = useDebounce(async newTitle => {
+    if (!newTitle.trim() || !user?.token) return;
+    await fetch(`/api/documents/${docId}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${user.token}`,
-      },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
       body: JSON.stringify({ title: newTitle }),
     }).catch(() => {});
   }, 800);
 
-  function handleTitleChange(e) {
-    setTitle(e.target.value);
-    saveTitle(e.target.value);
-  }
-
-  // All toolbar commands go through the editor's imperative handle
-  function handleToolbarCommand(cmd) {
-    editorRef.current?.execCommand(cmd);
-  }
+  const isViewer = docRole === 'viewer';
+  const isDark   = theme === 'dark';
 
   return (
     <div className="editor-shell">
 
       {/* Topbar */}
       <div className="editor-topbar">
-        <button className="back-btn" onClick={() => navigate('/')}>
-          ← Docs
-        </button>
+        <button className="back-btn" onClick={() => navigate('/')}>← Docs</button>
 
         <input
           className="doc-title-input"
           value={title}
-          onChange={handleTitleChange}
+          onChange={e => { setTitle(e.target.value); saveTitle(e.target.value); }}
           placeholder="Untitled"
           maxLength={120}
-          aria-label="Document title"
+          disabled={isViewer}
         />
 
         <div className="topbar-right">
-          {awareness && (
-            <PresenceBar peers={peers} currentUser={user} />
-          )}
+          {awareness && <PresenceBar peers={peers} currentUser={user} />}
+
+          {/* Dark / Light toggle */}
+          <button
+            className="btn btn-ghost theme-toggle-btn"
+            onClick={() => setTheme(isDark ? 'light' : 'dark')}
+            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {isDark ? '☀' : '☾'}
+          </button>
+
           <button
             className="btn btn-ghost"
             style={{ padding: '4px 10px', fontSize: '0.75rem' }}
-            onClick={() => setShowHistory((v) => !v)}
+            onClick={() => setShowShare(true)}
+          >
+            Share
+          </button>
+
+          <button
+            className="btn btn-ghost"
+            style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+            onClick={() => setShowHistory(v => !v)}
           >
             History
           </button>
+
           <ConnectionStatus status={status} />
         </div>
       </div>
 
-      {/* Formatting toolbar */}
-      <Toolbar onCommand={handleToolbarCommand} />
+      {/* Toolbar */}
+      {!isViewer && (
+        <Toolbar
+          onCommand={cmd => editorRef.current?.execCommand(cmd)}
+          activeFormats={activeFormats}
+        />
+      )}
+      {isViewer && (
+        <div style={{
+          padding: '6px 24px', background: 'var(--surface-2)',
+          borderBottom: '1px solid var(--border)',
+          fontSize: '0.75rem', color: 'var(--ink-muted)', textAlign: 'center',
+        }}>
+          View-only access
+        </div>
+      )}
 
-      {/* Editor + history panel */}
+      {/* Editor */}
       <div className="editor-main">
         <div className="editor-scroll">
           <div className="editor-canvas">
@@ -106,20 +129,17 @@ export default function EditorPage({ docId }) {
                 ref={editorRef}
                 yXmlFragment={yXmlFragment}
                 awareness={awareness}
-                readOnly={false}
+                readOnly={isViewer}
+                userColor={user?.color}
+                onActiveMarks={setActiveFormats}
               />
             ) : (
               <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '48px 0',
-                color: 'var(--ink-faint)',
-                fontSize: '0.875rem',
-                fontFamily: 'var(--font-mono)',
+                padding: '48px 0', color: 'var(--ink-faint)',
+                fontSize: '0.875rem', display: 'flex', alignItems: 'center', gap: 8,
               }}>
                 <span className="conn-dot reconnecting" />
-                Connecting to document…
+                {status === 'connecting' ? 'Connecting to document…' : `Status: ${status}`}
               </div>
             )}
           </div>
@@ -129,10 +149,20 @@ export default function EditorPage({ docId }) {
           <HistoryPanel
             docId={docId}
             token={user.token}
+            ydoc={ydoc}
             onClose={() => setShowHistory(false)}
           />
         )}
       </div>
+
+      {showShare && (
+        <ShareModal
+          docId={docId}
+          token={user.token}
+          docRole={docRole}
+          onClose={() => setShowShare(false)}
+        />
+      )}
     </div>
   );
 }

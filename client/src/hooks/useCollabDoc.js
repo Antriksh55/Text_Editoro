@@ -1,107 +1,134 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useReducer } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
 
-// y-websocket builds: serverUrl + '/' + roomname
-// So serverUrl = ws://localhost:5173/ws/doc, roomname = docId
-// Final URL: ws://localhost:5173/ws/doc/<docId>  ← matches server regex
 const WS_SERVER_URL =
   (window.location.protocol === 'https:' ? 'wss://' : 'ws://') +
-  window.location.host +
-  '/ws/doc';
+  window.location.host + '/ws/doc';
 
 export function useCollabDoc(docId, user) {
-  const [ydoc, setYdoc]               = useState(null);
-  const [yXmlFragment, setYXmlFragment] = useState(null);
-  const [awareness, setAwareness]     = useState(null);
-  const [status, setStatus]           = useState('connecting');
-  const [peers, setPeers]             = useState([]);
-  const [synced, setSynced]           = useState(false);
+  const [, forceUpdate] = useReducer(x => x + 1, 0);
 
-  const undoMgrRef = useRef(null);
-  const providerRef = useRef(null);
+  const ydocRef      = useRef(null);
+  const xmlRef       = useRef(null);
+  const awarenessRef = useRef(null);
+  const undoRef      = useRef(null);
+  const providerRef  = useRef(null);
+  const idbRef       = useRef(null);
+  const statusRef    = useRef('connecting');
+  const peersRef     = useRef([]);
+
+  const token       = user?.token;
+  const userId      = user?.sub || null;
+  const displayName = user?.displayName || 'Anonymous';
+  const color       = user?.color || '#4A90D9';
 
   useEffect(() => {
-    if (!docId || !user) return;
+    if (!docId || !userId || !token) return;
 
-    const doc = new Y.Doc();
+    // ── Tear down any existing session cleanly before creating a new one ──
+    // This is the key fix: always destroy the previous provider synchronously
+    // so the server sees the disconnect BEFORE the new connection arrives.
+    if (providerRef.current) {
+      // Remove own awareness so the cursor disappears immediately on other clients
+      try {
+        providerRef.current.awareness.setLocalState(null);
+      } catch (_) {}
+      providerRef.current.destroy();
+      providerRef.current = null;
+    }
+    if (idbRef.current) {
+      idbRef.current.destroy();
+      idbRef.current = null;
+    }
+    if (ydocRef.current) {
+      ydocRef.current.destroy();
+      ydocRef.current = null;
+    }
 
-    // y-prosemirror 1.2+ needs Y.XmlFragment, not Y.Text
-    const xmlFragment = doc.getXmlFragment('prosemirror');
+    // Reset state
+    ydocRef.current      = null;
+    xmlRef.current       = null;
+    awarenessRef.current = null;
+    statusRef.current    = 'connecting';
+    peersRef.current     = [];
 
-    // IndexedDB offline persistence
-    const idb = new IndexeddbPersistence(`wr-doc-${docId}`, doc);
-
-    // WebSocket provider
+    const doc      = new Y.Doc();
+    const xml      = doc.getXmlFragment('prosemirror');
+    const idb      = new IndexeddbPersistence(`wr-${docId}`, doc);
     const provider = new WebsocketProvider(WS_SERVER_URL, docId, doc, {
-      params: { token: user.token },
+      params: { token },
       connect: true,
-    });
-    providerRef.current = provider;
-
-    // Awareness — own user state
-    provider.awareness.setLocalStateField('user', {
-      id: user.sub ?? user.id,
-      displayName: user.displayName,
-      color: user.color,
+      // Disable automatic reconnect — we handle reconnect via React effect
+      // so we don't get zombie connections on refresh
+      resyncInterval: -1,
     });
 
-    // Peer tracking
-    const updatePeers = () => {
+    // Set own presence
+    provider.awareness.setLocalStateField('user', { id: userId, displayName, color });
+
+    // Track peers
+    const onAwarenessChange = () => {
       const states = provider.awareness.getStates();
-      const list = [];
-      for (const [clientId, state] of states) {
-        if (clientId !== provider.awareness.clientID && state?.user) {
-          list.push({ clientId, ...state.user });
+      peersRef.current = [];
+      for (const [cid, st] of states) {
+        if (cid !== provider.awareness.clientID && st?.user) {
+          peersRef.current.push({ clientId: cid, ...st.user });
         }
       }
-      setPeers(list);
+      forceUpdate();
     };
-    provider.awareness.on('change', updatePeers);
+    provider.awareness.on('change', onAwarenessChange);
 
-    // Connection status
     provider.on('status', ({ status: s }) => {
-      if (s === 'connected')    setStatus('connected');
-      if (s === 'disconnected') setStatus('reconnecting');
+      statusRef.current = s === 'connected' ? 'connected' : 'reconnecting';
+      forceUpdate();
     });
-    provider.on('sync', (ok) => {
-      if (ok) { setStatus('connected'); setSynced(true); }
+    provider.on('sync', ok => {
+      if (ok) { statusRef.current = 'connected'; forceUpdate(); }
     });
 
-    // Offline fallback
     const offlineTimer = setTimeout(() => {
-      if (!provider.wsconnected) setStatus('offline');
-    }, 8_000);
+      if (!provider.wsconnected) { statusRef.current = 'offline'; forceUpdate(); }
+    }, 8000);
 
-    // UndoManager — scoped to own changes only
-    const undoMgr = new Y.UndoManager(xmlFragment, { captureTimeout: 500 });
-    undoMgrRef.current = undoMgr;
+    providerRef.current  = provider;
+    idbRef.current       = idb;
+    ydocRef.current      = doc;
+    xmlRef.current       = xml;
+    awarenessRef.current = provider.awareness;
+    undoRef.current      = new Y.UndoManager(xml, { captureTimeout: 500 });
 
-    // Expose to React state (triggers re-render when ready)
-    setYdoc(doc);
-    setYXmlFragment(xmlFragment);
-    setAwareness(provider.awareness);
+    forceUpdate();
 
     return () => {
       clearTimeout(offlineTimer);
-      provider.awareness.off('change', updatePeers);
+      provider.awareness.off('change', onAwarenessChange);
+      // Null out awareness state so server removes this user's cursor immediately
+      try { provider.awareness.setLocalState(null); } catch (_) {}
       provider.destroy();
       idb.destroy();
       doc.destroy();
-      providerRef.current = null;
-      undoMgrRef.current  = null;
-      setYdoc(null);
-      setYXmlFragment(null);
-      setAwareness(null);
-      setStatus('connecting');
-      setSynced(false);
-      setPeers([]);
+      providerRef.current  = null;
+      idbRef.current       = null;
+      ydocRef.current      = null;
+      xmlRef.current       = null;
+      awarenessRef.current = null;
+      undoRef.current      = null;
+      statusRef.current    = 'connecting';
+      peersRef.current     = [];
     };
-  }, [docId, user?.sub]); // eslint-disable-line
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docId, userId]);
 
-  const undo = useCallback(() => undoMgrRef.current?.undo(), []);
-  const redo = useCallback(() => undoMgrRef.current?.redo(), []);
-
-  return { ydoc, yXmlFragment, awareness, status, synced, peers, undo, redo };
+  return {
+    ydoc:         ydocRef.current,
+    yXmlFragment: xmlRef.current,
+    awareness:    awarenessRef.current,
+    status:       statusRef.current,
+    peers:        peersRef.current,
+    undo:         useCallback(() => undoRef.current?.undo(), []),
+    redo:         useCallback(() => undoRef.current?.redo(), []),
+  };
 }

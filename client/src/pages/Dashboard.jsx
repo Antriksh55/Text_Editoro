@@ -3,20 +3,20 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { useRoute } from '../hooks/useRoute.js';
 
 function formatDate(dateStr) {
-  const d = new Date(dateStr);
+  const d   = new Date(dateStr);
   const now = new Date();
   const diff = (now - d) / 1000;
-  if (diff < 60) return 'just now';
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 60)    return 'just now';
+  if (diff < 3600)  return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-export default function Dashboard() {
+export default function Dashboard({ theme, setTheme }) {
   const { user, logout } = useAuth();
-  const { navigate } = useRoute();
-  const [docs, setDocs] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { navigate }     = useRoute();
+  const [docs,     setDocs]     = useState([]);
+  const [loading,  setLoading]  = useState(true);
   const [creating, setCreating] = useState(false);
 
   const fetchDocs = useCallback(async () => {
@@ -24,13 +24,8 @@ export default function Dashboard() {
       const res = await fetch('/api/documents', {
         headers: { Authorization: `Bearer ${user.token}` },
       });
-      if (res.ok) {
-        const data = await res.json();
-        setDocs(data.documents ?? []);
-      }
-    } finally {
-      setLoading(false);
-    }
+      if (res.ok) setDocs((await res.json()).documents ?? []);
+    } finally { setLoading(false); }
   }, [user.token]);
 
   useEffect(() => { fetchDocs(); }, [fetchDocs]);
@@ -40,47 +35,45 @@ export default function Dashboard() {
     try {
       const res = await fetch('/api/documents', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${user.token}`,
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
         body: JSON.stringify({ title: 'Untitled' }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        navigate(`/doc/${data.document.id}`);
-      }
-    } finally {
-      setCreating(false);
-    }
+      if (res.ok) navigate(`/doc/${(await res.json()).document.id}`);
+    } finally { setCreating(false); }
   }
 
-  async function deleteDocument(e, docId) {
-    e.stopPropagation();
-    e.preventDefault();
-    if (!window.confirm('Delete this document? This cannot be undone.')) return;
-    await fetch(`/api/documents/${docId}`, {
+  async function deleteDoc(e, id) {
+    e.stopPropagation(); e.preventDefault();
+    if (!window.confirm('Delete this document?')) return;
+    await fetch(`/api/documents/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${user.token}` },
     });
-    setDocs((prev) => prev.filter((d) => d.id !== docId));
+    setDocs(p => p.filter(d => d.id !== id));
   }
+
+  const isDark = theme === 'dark';
 
   return (
     <div className="page-shell">
       <header className="dashboard-header">
         <span className="logo">Writeroom</span>
         <div className="header-actions">
+          {/* Dark / Light toggle */}
+          <button
+            className="btn btn-ghost theme-toggle-btn"
+            onClick={() => setTheme(isDark ? 'light' : 'dark')}
+            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {isDark ? '☀' : '☾'}
+          </button>
+
           <div className="user-chip">
-            <span
-              className="user-dot"
-              style={{ background: user.color ?? '#4A90D9' }}
-            />
+            <span className="user-dot" style={{ background: user.color ?? '#4A90D9' }} />
             {user.displayName}
           </div>
-          <button className="btn btn-ghost" onClick={logout}>
-            Sign out
-          </button>
+          <button className="btn btn-ghost" onClick={logout}>Sign out</button>
         </div>
       </header>
 
@@ -98,42 +91,36 @@ export default function Dashboard() {
         </div>
 
         {loading ? (
-          <div className="empty-state">
-            <p>Loading your documents…</p>
-          </div>
+          <div className="empty-state"><p>Loading…</p></div>
         ) : docs.length === 0 ? (
           <div className="empty-state">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
             <p>No documents yet. Create your first one.</p>
           </div>
         ) : (
           <div className="doc-list">
-            {docs.map((doc) => (
+            {docs.map(doc => (
               <a
                 key={doc.id}
                 className="doc-item"
                 href={`#/doc/${doc.id}`}
-                onClick={(e) => { e.preventDefault(); navigate(`/doc/${doc.id}`); }}
+                onClick={e => { e.preventDefault(); navigate(`/doc/${doc.id}`); }}
               >
                 <div className="doc-item-main">
                   <div className="doc-title">{doc.title || 'Untitled'}</div>
                   <div className="doc-meta">
-                    {doc.role === 'owner' ? 'Owned by you' : doc.role} ·{' '}
-                    {formatDate(doc.updated_at)}
+                    {doc.role === 'owner' ? 'Owned by you' : doc.role} · {formatDate(doc.updated_at)}
                   </div>
                 </div>
                 <div className="doc-item-actions">
-                  <button
-                    className="btn btn-danger"
-                    style={{ padding: '4px 10px', fontSize: '0.75rem' }}
-                    onClick={(e) => deleteDocument(e, doc.id)}
-                    title="Delete"
-                  >
-                    Delete
-                  </button>
+                  {doc.role === 'owner' && (
+                    <button
+                      className="btn btn-danger"
+                      style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                      onClick={e => deleteDoc(e, doc.id)}
+                    >
+                      Delete
+                    </button>
+                  )}
                 </div>
               </a>
             ))}

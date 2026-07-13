@@ -1,75 +1,60 @@
 # Writeroom — Real-Time Collaborative Text Editor
 
-A portfolio-grade collaborative editor with real CRDT-based conflict resolution, offline
-resilience, and an intentional visual design. Built to demonstrate distributed systems
-engineering, not tutorial-level clone work.
+![CI](https://github.com/Antriksh55/Text_Editoro/actions/workflows/ci.yml/badge.svg)
+
+A portfolio-grade collaborative editor with CRDT-based conflict resolution, offline resilience, horizontal scaling via Redis pub/sub, and an intentional visual design. Built to demonstrate real distributed systems engineering.
+
+---
 
 ## Tech stack
 
 | Layer | Choice | Why |
 |---|---|---|
-| Backend | Node.js + Express | Minimal, well-understood, matches the spec |
-| WebSocket | `ws` (raw) | No Socket.IO magic; full control over binary Yjs framing |
-| CRDT | **Yjs** | Production-grade, well-tested; hand-rolling a CRDT is where solo implementations silently break |
-| Database | PostgreSQL | Document metadata + binary Yjs state snapshots as `bytea` |
+| Backend | Node.js + Express | Minimal, well-understood |
+| WebSocket | `ws` (raw) | Full control over binary Yjs framing |
+| CRDT | **Yjs** | Production-grade; hand-rolling a CRDT is where solo implementations silently break |
+| Database | PostgreSQL | Document metadata + binary Yjs snapshots as `bytea` |
+| Scaling | Redis pub/sub | Cross-instance update fan-out (optional, set `REDIS_URL`) |
 | Frontend | React (plain JS/JSX) | No TypeScript, no component library |
-| Editor | ProseMirror + `y-prosemirror` | Rich text with proper Yjs bindings and remote cursor rendering |
-| Offline | `y-indexeddb` | Buffers local edits while offline; delta-syncs on reconnect |
+| Editor | ProseMirror + `y-prosemirror` | Rich text with Yjs bindings and remote cursor rendering |
+| Offline | `y-indexeddb` | Buffers local edits offline; delta-syncs on reconnect |
+| Rate limiting | `express-rate-limit` | Brute-force protection on auth, token-bucket on WS messages |
+
+---
 
 ## Project structure
 
 ```
 collab-editor/
-├── server/
-│   ├── src/
-│   │   ├── index.js            — Express + HTTP + WS server entrypoint
-│   │   ├── api/
-│   │   │   ├── auth.js         — register / login / me
-│   │   │   └── documents.js    — CRUD + sharing + history
-│   │   ├── auth/
-│   │   │   ├── jwt.js          — sign / verify JWT
-│   │   │   └── middleware.js   — requireAuth / optionalAuth
-│   │   ├── db/
-│   │   │   ├── pool.js         — pg connection pool
-│   │   │   ├── migrate.js      — idempotent schema migrations
-│   │   │   └── documents.js    — all DB queries
-│   │   ├── ws/
-│   │   │   └── wsHandler.js    — WebSocket lifecycle (auth, heartbeat, routing)
-│   │   └── yjs/
-│   │       └── DocManager.js   — authoritative Y.Doc per docId, broadcast, persist
-│   └── src/__tests__/
-│       ├── phase1.test.js      — single client, malformed messages
-│       ├── phase2.test.js      — 3–5 client CRDT convergence (THE critical test)
-│       ├── phase5-auth.test.js — JWT sign/verify/tamper
-│       └── phase7-chaos.test.js— 10 clients, duplicates, reordering
-├── client/
-│   └── src/
-│       ├── App.jsx             — root + hash router
-│       ├── main.jsx
-│       ├── context/AuthContext.jsx
-│       ├── hooks/
-│       │   ├── useCollabDoc.js — Yjs + WebSocket + IndexedDB + UndoManager
-│       │   └── useRoute.js     — hash-based router
-│       ├── pages/
-│       │   ├── AuthPage.jsx
-│       │   ├── Dashboard.jsx
-│       │   └── EditorPage.jsx
-│       ├── editor/
-│       │   ├── Editor.jsx      — ProseMirror view with y-prosemirror
-│       │   ├── schema.js       — document schema
-│       │   └── plugins.js      — keymaps + input rules
-│       ├── components/
-│       │   ├── Toolbar.jsx
-│       │   ├── ConnectionStatus.jsx
-│       │   ├── PresenceBar.jsx
-│       │   └── HistoryPanel.jsx
-│       └── styles/global.css   — full design system, no component library
-├── docs/
-│   ├── architecture.md         — Phase 0 design doc
-│   ├── design-rationale.md     — Phase 6 UI decisions
-│   └── chaos-test-results.md   — Phase 7 results + what to do at 10x scale
-└── docker-compose.yml          — Postgres (+ optional Redis)
+├── server/src/
+│   ├── index.js              — Express + rate limiting + WS server
+│   ├── api/auth.js           — register / login / me
+│   ├── api/documents.js      — CRUD, sharing, history, snapshot restore
+│   ├── auth/{jwt,middleware}  — JWT sign/verify, requireAuth middleware
+│   ├── db/{pool,migrate,documents}.js — Postgres layer
+│   ├── ws/wsHandler.js       — WS lifecycle: auth, rate limiting, heartbeat
+│   └── yjs/DocManager.js     — Authoritative Y.Doc, Redis pub/sub bridge
+├── server/src/__tests__/
+│   ├── phase1.test.js        — single client, crash resistance
+│   ├── phase2.test.js        — 3–5 client CRDT convergence (toBe assertions)
+│   ├── phase5-auth.test.js   — JWT tamper resistance
+│   └── phase7-chaos.test.js  — 10-client load, duplicates, reordering (toBe)
+├── client/src/
+│   ├── App.jsx + main.jsx
+│   ├── context/AuthContext.jsx
+│   ├── hooks/{useCollabDoc,useRoute}.js
+│   ├── pages/{AuthPage,Dashboard,EditorPage}.jsx
+│   ├── editor/{Editor,schema,plugins,exportMarkdown}.js
+│   └── components/{Toolbar,ConnectionStatus,PresenceBar,HistoryPanel}.jsx
+├── .github/workflows/ci.yml  — GitHub Actions: npm test on every push
+├── docker-compose.yml        — Postgres + Redis
+└── docs/
+    ├── architecture.md       — message protocol, state ownership, sync sequence
+    ├── design-rationale.md   — typography, palette, layout decisions
+    └── chaos-test-results.md — Phase 7 results and 10x scale notes
 ```
+
+---
 
 ## Local setup
 
@@ -77,19 +62,18 @@ collab-editor/
 - Node.js 18+
 - PostgreSQL 14+ (or Docker)
 
-### 1. Start Postgres
+### 1. Start Postgres (and optionally Redis)
 
 ```bash
 docker-compose up -d
 ```
 
-Or point `DATABASE_URL` at an existing Postgres instance.
-
 ### 2. Configure environment
 
 ```bash
 cp server/.env.example server/.env
-# Edit server/.env — set DATABASE_URL and JWT_SECRET
+# Set DATABASE_URL and JWT_SECRET
+# Optionally set REDIS_URL=redis://localhost:6379 for multi-instance mode
 ```
 
 ### 3. Run migrations
@@ -103,60 +87,79 @@ npm run db:migrate
 ### 4. Start the server
 
 ```bash
-# In server/
-npm run dev
-# Runs on http://localhost:3001
+cd server && npm run dev   # http://localhost:3001
 ```
 
 ### 5. Start the client
 
 ```bash
-# In client/
-npm install
-npm run dev
-# Opens on http://localhost:5173
+cd client && npm install && npm run dev   # http://localhost:5173
 ```
 
-The Vite dev server proxies `/api` and `/ws` to the backend automatically.
+---
 
 ## Running tests
 
 ```bash
-cd server
-npm test
+cd server && npm test
 ```
 
-All 13 tests pass across 4 suites:
-- Phase 1: single client, malformed messages, crash resistance
-- Phase 2: 3-client and 5-client CRDT convergence
-- Phase 5: JWT sign/verify/tamper resistance
-- Phase 7: 10-client load, duplicate delivery idempotency, message reordering
+**13/13 pass** across 4 suites. All multi-client tests assert `texts.forEach(t => expect(t).toBe(first))` — proving identical final state across all clients, not just non-empty content.
 
-## How CRDT convergence works
+---
 
-Every client and the server hold a `Y.Doc`. When a client edits:
-1. Yjs produces a binary update (the delta, not the full doc)
-2. Client sends it to the server over WebSocket
-3. Server applies it to the authoritative `Y.Doc`
-4. Server broadcasts to all other connected clients
-5. Each client applies the update — Yjs guarantees convergence regardless of order
+## Permission model (Option B — link-based sharing)
 
-On reconnect, the client sends its current state vector; the server replies with only
-the missing delta. No full-document retransmission.
+This is an intentional design choice, documented here:
 
-## Known limitations and what I'd build next
+- **Anonymous connections are rejected** — a valid JWT is required to connect via WebSocket.
+- **Any authenticated user who opens a document URL is auto-granted `editor` access** — this is Google-Docs-style link-based sharing.
+- The owner can explicitly revoke access via `DELETE /api/documents/:id/share/:userId`.
+- To invite a collaborator: click **Share** in the editor topbar — it copies the current URL to clipboard.
 
-**Limitations:**
-- Single server instance — Redis pub/sub is architected (see `docs/architecture.md`)
-  but not wired. Running two server instances will desync docs.
-- No email verification on registration
-- Version history shows auto-saves but no restore-to-snapshot UI (the data is there,
-  the UI is read-only for now)
-- Mobile layout tested for correctness but not optimised for touch
+---
 
-**What I'd build next:**
-1. Redis pub/sub for horizontal scaling (design already done in `docs/architecture.md`)
-2. Snapshot restore UI — the API endpoint exists (`GET /api/documents/:id/history/:snapshotId`)
-3. Share-by-email invite flow
-4. Markdown export
-5. Real-time comment threads (Yjs supports this via `Y.XmlFragment`)
+## Horizontal scaling with Redis
+
+When `REDIS_URL` is set, `DocManager` uses Redis pub/sub to relay Yjs update bytes between server instances:
+
+```
+Client A → Instance 1 → publishes to Redis channel doc:<id>
+                      ← Instance 2 subscribes, applies update, broadcasts to local clients
+```
+
+Each instance maintains its own in-memory `Y.Doc`. Applying the same Yjs update bytes on any instance converges to the same state (CRDT guarantee — no "primary" instance).
+
+To test with two instances:
+```bash
+# Terminal 1
+PORT=3001 node src/index.js
+
+# Terminal 2
+PORT=3002 node src/index.js
+
+# Both need REDIS_URL set in .env
+```
+
+---
+
+## Features
+
+- Real-time collaborative editing with CRDT conflict resolution
+- Remote cursors with user name labels and per-user colors
+- Offline editing — edits buffered in IndexedDB, delta-synced on reconnect
+- Per-user undo/redo (only undoes your own changes, not collaborators')
+- Version history with one-click restore
+- Markdown export (downloads `.md` file)
+- Link-based sharing — copy URL → collaborator opens it → instant access
+- Connection status indicator (connected / reconnecting / offline)
+
+---
+
+## Known limitations
+
+- **JWT has no refresh or revocation** — 7-day expiry. On logout or permission revoke, an old token still works until it expires. For a production system, add a token blacklist or short-lived access tokens with refresh.
+- **Snapshot restore uses a full Yjs update apply** — on a very large document with a long history this could cause a brief flash. A proper restore would use `Y.applyUpdateV2` with GC disabled.
+- **Redis pub/sub relays updates but not awareness** — cursor positions are per-instance only in multi-instance mode. Awareness relay over Redis is the next step.
+- **No email verification on registration** — anyone can register with any email address.
+- **Mobile layout** — functional but not touch-optimised.

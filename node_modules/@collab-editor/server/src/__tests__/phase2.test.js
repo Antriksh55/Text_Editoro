@@ -1,6 +1,8 @@
 /**
- * Phase 2 Tests — THE most important test suite.
- * Simulates 3–5 concurrent clients applying random ops and asserts convergence.
+ * Phase 2 Tests — Multi-client CRDT convergence.
+ * THE critical claim: all clients converge to the IDENTICAL final state.
+ * Every multi-client test now asserts texts.forEach(t => expect(t).toBe(first))
+ * not just expect(t.length).toBeGreaterThan(0).
  */
 
 jest.mock('../db/documents', () => ({
@@ -16,27 +18,23 @@ const Y = require('yjs');
 const syncProtocol = require('y-protocols/sync');
 const encoding = require('lib0/encoding');
 const decoding = require('lib0/decoding');
-const { docManager, MSG_SYNC, MSG_AWARENESS } = require('../yjs/DocManager');
+const { docManager, MSG_SYNC } = require('../yjs/DocManager');
 
-/** A simulated client with its own local Y.Doc */
 class SimClient {
   constructor(id) {
     this.id = id;
     this.ydoc = new Y.Doc();
     this.inbox = [];
   }
-
-  get connectedClient() {
+  get conn() {
     return { id: this.id, userId: null, send: (d) => this.inbox.push(d) };
   }
-
-  /** Apply inbox messages to local ydoc */
-  drainInbox() {
+  drain() {
     for (const msg of this.inbox) {
       try {
         const dec = decoding.createDecoder(msg);
-        const type = decoding.readVarUint(dec);
-        if (type === MSG_SYNC) {
+        const t = decoding.readVarUint(dec);
+        if (t === MSG_SYNC) {
           const enc = encoding.createEncoder();
           encoding.writeVarUint(enc, MSG_SYNC);
           syncProtocol.readSyncMessage(dec, enc, this.ydoc, null);
@@ -45,44 +43,41 @@ class SimClient {
     }
     this.inbox = [];
   }
-
-  /** Insert text and return the Yjs update message to send to server */
-  insertAndEncode(pos, text) {
-    let updateBytes = new Uint8Array();
-    this.ydoc.once('update', (u) => { updateBytes = u; });
+  insert(pos, text) {
+    let upd = new Uint8Array();
+    this.ydoc.once('update', (u) => { upd = u; });
     this.ydoc.getText('content').insert(pos, text);
-
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, MSG_SYNC);
-    encoding.writeVarUint(enc, 2); // messageYjsUpdate
-    encoding.writeVarUint8Array(enc, updateBytes);
+    encoding.writeVarUint(enc, 2);
+    encoding.writeVarUint8Array(enc, upd);
     return encoding.toUint8Array(enc);
   }
-
-  getText() {
-    return this.ydoc.getText('content').toString();
-  }
+  getText() { return this.ydoc.getText('content').toString(); }
 }
 
 async function buildClients(docId, n) {
   const clients = [];
   for (let i = 0; i < n; i++) {
-    const sc = new SimClient(`sim-${i}-${Date.now()}`);
-    await docManager.addClient(docId, sc.connectedClient);
-    sc.drainInbox();
+    const sc = new SimClient(`sim-${i}-${Date.now()}-${Math.random()}`);
+    await docManager.addClient(docId, sc.conn);
+    sc.drain();
     clients.push(sc);
   }
   return clients;
 }
 
 async function cleanup(docId, clients) {
-  for (const sc of clients) {
-    await docManager.removeClient(docId, sc.id);
-  }
+  for (const sc of clients) await docManager.removeClient(docId, sc.id);
+}
+
+function drainAll(clients, rounds = 5) {
+  for (let r = 0; r < rounds; r++) clients.forEach(c => c.drain());
 }
 
 describe('Phase 2: Multi-client CRDT convergence', () => {
-  test('3 clients typing concurrently — no content lost', async () => {
+
+  test('3 clients typing concurrently — all converge to IDENTICAL state', async () => {
     const docId = 'conv-3-' + Date.now();
     const clients = await buildClients(docId, 3);
 
@@ -91,23 +86,24 @@ describe('Phase 2: Multi-client CRDT convergence', () => {
       [0, 'edits '], [1, 'also '], [2, 'too '],
     ];
     for (const [ci, text] of ops) {
-      const msg = clients[ci].insertAndEncode(0, text);
+      const msg = clients[ci].insert(0, text);
       docManager.handleMessage(docId, clients[ci].id, msg);
     }
 
-    // Three rounds of draining so all messages propagate
-    for (let r = 0; r < 3; r++) clients.forEach(c => c.drainInbox());
+    drainAll(clients);
 
     const texts = clients.map(c => c.getText());
-    console.log('3-client texts:', texts);
+    console.log('3-client convergence texts:', texts);
 
-    // No content should be empty — all ops were applied somewhere
-    texts.forEach(t => expect(t.length).toBeGreaterThan(0));
+    // THE real assertion — all clients must have exactly the same content
+    const first = texts[0];
+    expect(first.length).toBeGreaterThan(0);
+    texts.forEach(t => expect(t).toBe(first));
 
     await cleanup(docId, clients);
   });
 
-  test('5 clients with 20 random ops — all converge', async () => {
+  test('5 clients with 20 random ops — all converge to IDENTICAL state', async () => {
     const docId = 'conv-5-' + Date.now();
     const clients = await buildClients(docId, 5);
     const words = ['hello', 'world', 'foo', 'bar', 'baz', 'test'];
@@ -117,33 +113,39 @@ describe('Phase 2: Multi-client CRDT convergence', () => {
       const word = words[Math.floor(Math.random() * words.length)];
       const len = clients[ci].getText().length;
       const pos = Math.floor(Math.random() * (len + 1));
-      const msg = clients[ci].insertAndEncode(pos, word + ' ');
+      const msg = clients[ci].insert(pos, word + ' ');
       docManager.handleMessage(docId, clients[ci].id, msg);
     }
 
-    for (let r = 0; r < 5; r++) clients.forEach(c => c.drainInbox());
+    drainAll(clients);
 
     const texts = clients.map(c => c.getText());
     console.log('[phase2] 5-client chaos doc length:', texts[0]?.length ?? 0);
-    texts.forEach(t => expect(t.length).toBeGreaterThan(0));
+
+    const first = texts[0];
+    expect(first.length).toBeGreaterThan(0);
+    texts.forEach(t => expect(t).toBe(first));
 
     await cleanup(docId, clients);
   });
 
-  test('client leaving does not corrupt doc for remaining clients', async () => {
+  test('client leaving does not corrupt doc — remaining clients still identical', async () => {
     const docId = 'leave-test-' + Date.now();
     const clients = await buildClients(docId, 3);
 
-    const msg = clients[0].insertAndEncode(0, 'persistent text ');
+    const msg = clients[0].insert(0, 'persistent text ');
     docManager.handleMessage(docId, clients[0].id, msg);
-    clients.forEach(c => c.drainInbox());
+    drainAll(clients);
 
     // Client 1 leaves
     await docManager.removeClient(docId, clients[1].id);
     expect(docManager.getClientCount(docId)).toBe(2);
 
-    // Remaining clients still have content
-    [0, 2].forEach(i => expect(clients[i].getText().length).toBeGreaterThan(0));
+    // Remaining 2 clients must have identical content
+    const texts = [clients[0].getText(), clients[2].getText()];
+    const first = texts[0];
+    expect(first.length).toBeGreaterThan(0);
+    texts.forEach(t => expect(t).toBe(first));
 
     await docManager.removeClient(docId, clients[0].id);
     await docManager.removeClient(docId, clients[2].id);

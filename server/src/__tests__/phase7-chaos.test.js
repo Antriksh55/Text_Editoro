@@ -1,8 +1,7 @@
 /**
  * Phase 7: Load & Chaos Tests
- * - 10 simulated clients, randomised ops, convergence check
- * - Duplicate message delivery (idempotency)
- * - Message reordering (chaos)
+ * All multi-client tests assert texts.forEach(t => expect(t).toBe(first))
+ * — proving identical convergence, not just "something was applied".
  */
 
 jest.mock('../db/documents', () => ({
@@ -56,18 +55,23 @@ class LoadClient {
   text() { return this.ydoc.getText('content').toString(); }
 }
 
+function drainAll(clients, rounds = 5) {
+  for (let r = 0; r < rounds; r++) clients.forEach(c => c.drain());
+}
+
 describe('Phase 7: Chaos & load tests', () => {
-  test('10 concurrent clients — convergence holds', async () => {
+
+  test('10 concurrent clients — all converge to IDENTICAL state', async () => {
     const docId = 'load-10-' + Date.now();
     const clients = [];
     for (let i = 0; i < 10; i++) {
-      const c = new LoadClient(`lc-${i}-${Date.now()}`);
+      const c = new LoadClient(`lc-${i}-${Date.now()}-${Math.random()}`);
       await docManager.addClient(docId, c.conn);
       c.drain();
       clients.push(c);
     }
 
-    const words = ['alpha','beta','gamma','delta','epsilon','zeta','eta','theta'];
+    const words = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta'];
     for (let i = 0; i < 40; i++) {
       const ci = Math.floor(Math.random() * 10);
       const w  = words[Math.floor(Math.random() * words.length)];
@@ -77,16 +81,20 @@ describe('Phase 7: Chaos & load tests', () => {
       docManager.handleMessage(docId, clients[ci].id, msg);
     }
 
-    for (let r = 0; r < 5; r++) clients.forEach(c => c.drain());
+    drainAll(clients);
 
     const texts = clients.map(c => c.text());
-    texts.forEach(t => expect(t.length).toBeGreaterThan(0));
     console.log(`[chaos] 10-client doc length: ${texts[0].length}`);
+
+    // All 10 clients must have IDENTICAL content
+    const first = texts[0];
+    expect(first.length).toBeGreaterThan(0);
+    texts.forEach(t => expect(t).toBe(first));
 
     for (const c of clients) await docManager.removeClient(docId, c.id);
   }, 15_000);
 
-  test('duplicate message delivery is idempotent (no double-apply)', async () => {
+  test('duplicate message delivery is idempotent — no double-apply', async () => {
     const docId = 'dup-test-' + Date.now();
     const c1 = new LoadClient('dup-c1-' + Date.now());
     const c2 = new LoadClient('dup-c2-' + Date.now());
@@ -95,53 +103,59 @@ describe('Phase 7: Chaos & load tests', () => {
     c1.drain(); c2.drain();
 
     const msg = c1.insert(0, 'hello ');
-    // Send the exact same message twice — Yjs must not double-apply
+    // Deliver the exact same update twice
     docManager.handleMessage(docId, c1.id, msg);
     docManager.handleMessage(docId, c1.id, msg);
 
-    for (let r = 0; r < 3; r++) { c1.drain(); c2.drain(); }
+    drainAll([c1, c2]);
 
-    // c1 and c2 should both have exactly "hello " (not "hello hello ")
-    expect(c1.text().trim()).toBe('hello');
-    expect(c2.text().trim()).toBe('hello');
+    // Both clients must agree and must NOT have "hello hello"
+    const t1 = c1.text().trim();
+    const t2 = c2.text().trim();
+    expect(t1).toBe('hello');
+    expect(t2).toBe('hello');
+    // Identical
+    expect(t1).toBe(t2);
 
     await docManager.removeClient(docId, c1.id);
     await docManager.removeClient(docId, c2.id);
   });
 
-  test('random message reordering still converges', async () => {
+  test('random message reordering — all clients converge to IDENTICAL state', async () => {
     const docId = 'reorder-' + Date.now();
     const clients = [];
     for (let i = 0; i < 4; i++) {
-      const c = new LoadClient(`rc-${i}-${Date.now()}`);
+      const c = new LoadClient(`rc-${i}-${Date.now()}-${Math.random()}`);
       await docManager.addClient(docId, c.conn);
       c.drain();
       clients.push(c);
     }
 
-    // Collect messages, shuffle, then deliver
     const messages = [];
     for (let i = 0; i < 12; i++) {
       const ci = Math.floor(Math.random() * 4);
-      const w  = `w${i} `;
       const l  = clients[ci].text().length;
       const p  = Math.floor(Math.random() * (l + 1));
-      messages.push({ clientId: clients[ci].id, msg: clients[ci].insert(p, w) });
+      messages.push({ id: clients[ci].id, msg: clients[ci].insert(p, `w${i} `) });
     }
     // Shuffle
     for (let i = messages.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [messages[i], messages[j]] = [messages[j], messages[i]];
     }
-    for (const { clientId, msg } of messages) {
-      docManager.handleMessage(docId, clientId, msg);
+    for (const { id, msg } of messages) {
+      docManager.handleMessage(docId, id, msg);
     }
 
-    for (let r = 0; r < 5; r++) clients.forEach(c => c.drain());
+    drainAll(clients);
 
     const texts = clients.map(c => c.text());
-    texts.forEach(t => expect(t.length).toBeGreaterThan(0));
     console.log(`[chaos] reorder test doc length: ${texts[0].length}`);
+
+    // All 4 clients must have IDENTICAL content
+    const first = texts[0];
+    expect(first.length).toBeGreaterThan(0);
+    texts.forEach(t => expect(t).toBe(first));
 
     for (const c of clients) await docManager.removeClient(docId, c.id);
   });

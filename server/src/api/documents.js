@@ -98,6 +98,24 @@ router.delete('/:docId/share/:userId', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+/** GET /api/documents/:docId/members — list all users with access */
+router.get('/:docId/members', requireAuth, async (req, res) => {
+  const role = await getUserDocumentRole(req.params.docId, req.user.sub);
+  if (!role) return res.status(403).json({ error: 'Access denied' });
+
+  const { pool } = require('../db/pool');
+  const result = await pool.query(
+    `SELECT u.id, u.email, u.display_name AS "displayName", u.color,
+            COALESCE(dp.role, 'owner') AS role
+     FROM document_permissions dp
+     JOIN users u ON u.id = dp.user_id
+     WHERE dp.document_id = $1
+     ORDER BY dp.role, u.display_name`,
+    [req.params.docId],
+  );
+  res.json({ members: result.rows });
+});
+
 /** GET /api/documents/:docId/history */
 router.get('/:docId/history', requireAuth, async (req, res) => {
   const role = await getUserDocumentRole(req.params.docId, req.user.sub);
@@ -113,4 +131,10 @@ router.get('/:docId/history/:snapshotId', requireAuth, async (req, res) => {
   if (!role) return res.status(403).json({ error: 'Access denied' });
 
   const snapshot = await getVersionedSnapshot(req.params.snapshotId);
-  if (!snapshot) return res.status(404).json({ 
+  if (!snapshot) return res.status(404).json({ error: 'Snapshot not found' });
+
+  res.set('Content-Type', 'application/octet-stream');
+  res.send(snapshot);
+});
+
+module.exports = router;

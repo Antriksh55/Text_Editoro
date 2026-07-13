@@ -72,4 +72,16 @@ router.get('/me', requireAuth, (req, res) => {
   res.json({ user: req.user });
 });
 
+/** GET /api/auth/lookup?email=... — find user by email for invite flow */
+router.get('/lookup', requireAuth, async (req, res) => {
+  const { email } = req.query;
+  if (!email) return res.status(400).json({ error: 'email is required' });
+  const result = await pool.query(
+    `SELECT id, email, display_name AS "displayName", color FROM users WHERE email = $1`,
+    [email.toLowerCase()],
+  );
+  if (!result.rows[0]) return res.status(404).json({ error: 'User not found' });
+  res.json({ user: result.rows[0] });
+});
+
 module.exports = router;

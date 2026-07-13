@@ -1,27 +1,91 @@
 import React, { useEffect, useRef, useImperativeHandle, forwardRef } from 'react';
-import { EditorState } from 'prosemirror-state';
+import { EditorState, Plugin } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
-import { ySyncPlugin, yCursorPlugin, yUndoPlugin } from 'y-prosemirror';
+import { ySyncPlugin, yCursorPlugin, yUndoPlugin, ySyncPluginKey } from 'y-prosemirror';
 import { undo as yUndo, redo as yRedo } from 'y-prosemirror';
 import { toggleMark, setBlockType, wrapIn } from 'prosemirror-commands';
 import { wrapInList } from 'prosemirror-schema-list';
 import { schema } from './schema.js';
 import { buildPlugins } from './plugins.js';
+import { downloadMarkdown } from './exportMarkdown.js';
 
-const Editor = forwardRef(function Editor({ yXmlFragment, awareness, readOnly }, ref) {
+function getActiveFormats(state) {
+  const { from, $from, to, empty } = state.selection;
+  const active = new Set();
+  if (empty) {
+    const stored = state.storedMarks || $from.marks();
+    stored.forEach(m => active.add(m.type.name));
+  } else {
+    if (state.doc.rangeHasMark(from, to, schema.marks.strong)) active.add('strong');
+    if (state.doc.rangeHasMark(from, to, schema.marks.em))     active.add('em');
+    if (state.doc.rangeHasMark(from, to, schema.marks.code))   active.add('code');
+  }
+  const node = $from.node();
+  if (node) {
+    active.add(node.type.name);
+    if (node.type.name === 'heading') active.add(`h${node.attrs.level}`);
+  }
+  return active;
+}
+
+// Detect if a transaction is a remote Yjs update (not typed locally).
+// Remote transactions have addToHistory: false set by Yjs.
+function isRemoteTr(tr) {
+  // y-prosemirror marks remote transactions with the ySyncPluginKey meta
+  // AND with addToHistory: false. We use the latter as it's more reliable.
+  if (tr.getMeta('addToHistory') === false) return true;
+  try {
+    if (tr.getMeta(ySyncPluginKey) != null) return true;
+  } catch (_) {}
+  return false;
+}
+
+// Plugin: applies the current user's color to every character they type locally.
+// Remote text already carries the correct color mark from the author's editor
+// and is synced via ySyncPlugin — we must NOT overwrite it.
+function makeColorPlugin(colorRef) {
+  return new Plugin({
+    appendTransaction(transactions, _oldState, newState) {
+      let changed = false;
+      const tr = newState.tr;
+
+      for (const t of transactions) {
+        if (!t.docChanged) continue;
+        if (isRemoteTr(t)) continue; // skip remote — preserve author's color
+
+        t.steps.forEach((step, i) => {
+          t.mapping.maps[i].forEach((_of, _ot, newFrom, newTo) => {
+            if (newTo <= newFrom) return; // deletion
+            const color = colorRef.current;
+            if (!color) return;
+            tr.addMark(newFrom, newTo, schema.marks.user_color.create({ color }));
+            changed = true;
+          });
+        });
+      }
+
+      return changed ? tr : null;
+    },
+  });
+}
+
+const Editor = forwardRef(function Editor(
+  { yXmlFragment, awareness, readOnly, userColor, onActiveMarks }, ref,
+) {
   const mountRef = useRef(null);
   const viewRef  = useRef(null);
+  const colorRef = useRef(userColor || '#1a1814');
+
+  useEffect(() => { colorRef.current = userColor || '#1a1814'; }, [userColor]);
 
   useImperativeHandle(ref, () => ({
     execCommand(cmd) {
       const view = viewRef.current;
       if (!view) return;
       const { state, dispatch } = view;
-
-      // undo/redo use y-prosemirror's own functions applied to the view
-      if (cmd === 'undo') { yUndo(state); view.focus(); return; }
-      if (cmd === 'redo') { yRedo(state); view.focus(); return; }
-
+      if (cmd === 'undo')      { yUndo(state); view.focus(); return; }
+      if (cmd === 'redo')      { yRedo(state); view.focus(); return; }
+      if (cmd === 'export_md') { downloadMarkdown(view, 'document'); return; }
       const commands = {
         bold:         toggleMark(schema.marks.strong),
         italic:       toggleMark(schema.marks.em),
@@ -34,7 +98,6 @@ const Editor = forwardRef(function Editor({ yXmlFragment, awareness, readOnly },
         bullet_list:  wrapInList(schema.nodes.bullet_list),
         ordered_list: wrapInList(schema.nodes.ordered_list),
       };
-
       const fn = commands[cmd];
       if (fn) { fn(state, dispatch); view.focus(); }
     },
@@ -42,11 +105,7 @@ const Editor = forwardRef(function Editor({ yXmlFragment, awareness, readOnly },
 
   useEffect(() => {
     if (!yXmlFragment || !awareness || !mountRef.current) return;
-
-    if (viewRef.current) {
-      viewRef.current.destroy();
-      viewRef.current = null;
-    }
+    if (viewRef.current) { viewRef.current.destroy(); viewRef.current = null; }
 
     const cursorBuilder = (user) => {
       const cursor = document.createElement('span');
@@ -63,26 +122,49 @@ const Editor = forwardRef(function Editor({ yXmlFragment, awareness, readOnly },
     const state = EditorState.create({
       schema,
       plugins: [
+        // Our keymap must be FIRST so Enter fires before ySyncPlugin's handler
+        ...buildPlugins(),
         ySyncPlugin(yXmlFragment),
         yCursorPlugin(awareness, { cursorBuilder }),
         yUndoPlugin(),
-        ...buildPlugins(),
+        makeColorPlugin(colorRef),
       ],
     });
 
     const view = new EditorView(mountRef.current, {
       state,
       editable: () => !readOnly,
+      // Do NOT override dispatchTransaction — it breaks the normal ProseMirror
+      // key handling pipeline (including Enter). Let ProseMirror handle dispatch
+      // internally; we hook into state changes via a plugin instead.
     });
+
+    // Track active formats by observing state updates via a MutationObserver
+    // on the editor DOM — simpler and doesn't interfere with key handling.
+    const updateFormats = () => {
+      if (viewRef.current) onActiveMarks?.(getActiveFormats(viewRef.current.state));
+    };
+    const observer = new MutationObserver(updateFormats);
+    observer.observe(mountRef.current, { childList: true, subtree: true, characterData: true });
+    // Also update on selection change
+    mountRef.current.addEventListener('keyup',     updateFormats);
+    mountRef.current.addEventListener('mouseup',   updateFormats);
+    mountRef.current.addEventListener('touchend',  updateFormats);
 
     viewRef.current = view;
     view.focus();
+    onActiveMarks?.(getActiveFormats(state));
 
     return () => {
-      view.destroy();
-      viewRef.current = null;
+      observer.disconnect();
+      if (mountRef.current) {
+        mountRef.current.removeEventListener('keyup',    updateFormats);
+        mountRef.current.removeEventListener('mouseup',  updateFormats);
+        mountRef.current.removeEventListener('touchend', updateFormats);
+      }
+      if (viewRef.current) { viewRef.current.destroy(); viewRef.current = null; }
     };
-  }, [yXmlFragment, awareness, readOnly]);
+  }, [yXmlFragment, awareness, readOnly]); // eslint-disable-line
 
   return (
     <div

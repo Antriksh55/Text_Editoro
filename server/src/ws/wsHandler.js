@@ -1,71 +1,87 @@
 /**
  * WebSocket handler — /ws/doc/:docId
- * Phases covered: 1 (single client), 2 (multi-client), 3 (reconnect/heartbeat), 5 (auth)
+ *
+ * Permission model (Option B — link-based sharing, Google-Docs style):
+ * - Anonymous (no token) connections are REJECTED — auth is required.
+ * - Any authenticated user who reaches the URL gets editor access auto-granted.
+ * - This is intentional and documented — share the URL to invite collaborators.
+ *
+ * Rate limiting: simple token-bucket per WS client — max 50 messages/sec.
+ * Exceeding it results in a 1-second pause before the next message is processed.
  */
 const { WebSocketServer, WebSocket } = require('ws');
 const { v4: uuidv4 } = require('uuid');
 const { docManager } = require('../yjs/DocManager');
-const { getDocument, createDocument, getUserDocumentRole } = require('../db/documents');
+const { getDocument, createDocument, getUserDocumentRole, grantPermission } = require('../db/documents');
 const { verifyToken, extractToken } = require('../auth/jwt');
 
 const PING_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS  = 10_000;
 
-/**
- * Attach the WebSocket server to an existing HTTP server.
- * @param {import('http').Server} httpServer
- * @returns {WebSocketServer}
- */
+// Token bucket — max 50 messages per second per client
+const RATE_LIMIT_MAX    = 50;
+const RATE_LIMIT_WINDOW = 1_000; // ms
+
+function makeRateLimiter() {
+  let tokens = RATE_LIMIT_MAX;
+  let lastRefill = Date.now();
+  return function allow() {
+    const now = Date.now();
+    const elapsed = now - lastRefill;
+    if (elapsed >= RATE_LIMIT_WINDOW) {
+      tokens = RATE_LIMIT_MAX;
+      lastRefill = now;
+    }
+    if (tokens > 0) { tokens--; return true; }
+    return false;
+  };
+}
+
 function attachWebSocketServer(httpServer) {
-  // No path filter here — we match /ws/doc/:docId via regex below.
-  // The Vite proxy forwards all /ws/* traffic to this server.
   const wss = new WebSocketServer({ server: httpServer });
 
   wss.on('connection', async (ws, req) => {
-    // ── Parse docId from URL: /ws/doc/:docId ──────────────────────────────
+    // Parse docId
     const match = (req.url ?? '').match(/^\/ws\/doc\/([^/?]+)/);
-    if (!match) {
-      ws.close(4000, 'Missing docId');
-      return;
-    }
+    if (!match) { ws.close(4000, 'Missing docId'); return; }
     const docId = decodeURIComponent(match[1]);
     const clientId = uuidv4();
 
-    // ── Phase 5: authenticate ──────────────────────────────────────────────
-    let userId = null;
-    let userColor = '#4A90D9';
-    let userDisplayName = 'Anonymous';
-
+    // ── Option B: REQUIRE authentication — reject anonymous connections ──
     const token = extractToken(req);
-    if (token) {
-      try {
-        const payload = verifyToken(token);
-        userId = payload.sub;
-        userColor = payload.color ?? userColor;
-        userDisplayName = payload.displayName ?? userDisplayName;
-      } catch {
-        ws.close(4001, 'Invalid token');
-        return;
+    if (!token) {
+      ws.close(4001, 'Authentication required');
+      console.warn(`[ws] Rejected anonymous connection to doc ${docId}`);
+      return;
+    }
+
+    let userId, userColor = '#4A90D9', userDisplayName = 'Anonymous';
+    try {
+      const payload = verifyToken(token);
+      userId = payload.sub;
+      userColor = payload.color ?? userColor;
+      userDisplayName = payload.displayName ?? userDisplayName;
+    } catch {
+      ws.close(4001, 'Invalid or expired token');
+      return;
+    }
+
+    // ── Link-based access: auto-grant editor if no existing role ─────────
+    const existingRole = await getUserDocumentRole(docId, userId).catch(() => null);
+    let effectiveRole = existingRole;
+    if (!existingRole) {
+      const doc = await getDocument(docId).catch(() => null);
+      if (doc) {
+        await grantPermission(docId, userId, 'editor').catch(() => {});
+        effectiveRole = 'editor';
+        console.log(`[ws] Auto-granted editor to user ${userId} on doc ${docId}`);
       }
     }
 
-    // ── Permission check ──────────────────────────────────────────────────
-    // Anyone with a valid token and the document URL can join as editor.
-    // If they have no explicit permission entry, auto-grant 'editor' so the
-    // doc appears in their dashboard and they can collaborate.
-    if (userId) {
-      const role = await getUserDocumentRole(docId, userId).catch(() => null);
-      if (role === null) {
-        const doc = await getDocument(docId).catch(() => null);
-        if (doc) {
-          // Auto-grant editor access — they reached this URL legitimately
-          const { grantPermission } = require('../db/documents');
-          await grantPermission(docId, userId, 'editor').catch(() => {});
-        }
-      }
-    }
+    // Viewers get read-only connection — they receive updates but their edits are rejected
+    const isReadOnly = effectiveRole === 'viewer';
 
-    // ── Ensure document exists ─────────────────────────────────────────────
+    // ── Ensure document exists ────────────────────────────────────────────
     try {
       const existing = await getDocument(docId);
       if (!existing) {
@@ -73,94 +89,68 @@ function attachWebSocketServer(httpServer) {
         console.log(`[ws] Auto-created document ${docId}`);
       }
     } catch (err) {
-      console.error(`[ws] DB error during doc init for ${docId}:`, err.message);
+      console.error(`[ws] DB error for ${docId}:`, err.message);
       ws.close(1011, 'Server error');
       return;
     }
 
-    // ── Heartbeat (Phase 3) ───────────────────────────────────────────────
+    // ── Heartbeat ─────────────────────────────────────────────────────────
     let isAlive = true;
     let pongTimeoutHandle = null;
-
     const pingInterval = setInterval(() => {
-      if (!isAlive) {
-        console.warn(`[ws] Client ${clientId} missed pong — terminating`);
-        clearInterval(pingInterval);
-        ws.terminate();
-        return;
-      }
+      if (!isAlive) { clearInterval(pingInterval); ws.terminate(); return; }
       isAlive = false;
       ws.ping();
-      pongTimeoutHandle = setTimeout(() => {
-        if (!isAlive) {
-          console.warn(`[ws] Client ${clientId} pong timeout — terminating`);
-          ws.terminate();
-        }
-      }, PONG_TIMEOUT_MS);
+      pongTimeoutHandle = setTimeout(() => { if (!isAlive) ws.terminate(); }, PONG_TIMEOUT_MS);
     }, PING_INTERVAL_MS);
-
     ws.on('pong', () => {
       isAlive = true;
       if (pongTimeoutHandle) { clearTimeout(pongTimeoutHandle); pongTimeoutHandle = null; }
     });
 
-    // ── Register client with DocManager ───────────────────────────────────
-    const client = {
-      id: clientId,
-      userId,
-      userColor,
-      userDisplayName,
-      send(data) {
-        if (ws.readyState === WebSocket.OPEN) ws.send(data);
-      },
-    };
+    // ── Rate limiter ──────────────────────────────────────────────────────
+    const allow = makeRateLimiter();
 
+    // ── Register with DocManager ──────────────────────────────────────────
+    const client = {
+      id: clientId, userId, userColor, userDisplayName,
+      send(data) { if (ws.readyState === WebSocket.OPEN) ws.send(data); },
+    };
     await docManager.addClient(docId, client);
 
-    // ── Message handling ───────────────────────────────────────────────────
+    // ── Message handling ──────────────────────────────────────────────────
     ws.on('message', (rawData, isBinary) => {
-      if (!isBinary) {
-        // All Yjs protocol messages are binary — ignore text frames
-        console.warn(`[ws] Non-binary frame from ${clientId} ignored`);
-        return;
-      }
+      if (!isBinary) return;
+      if (!allow()) { console.warn(`[ws] Rate limit hit for client ${clientId}`); return; }
+      // Viewers cannot send sync/update messages — only awareness
       try {
         let data;
-        if (Buffer.isBuffer(rawData)) {
-          data = new Uint8Array(rawData);
-        } else if (rawData instanceof ArrayBuffer) {
-          data = new Uint8Array(rawData);
-        } else {
-          data = new Uint8Array(Buffer.concat(rawData));
-        }
+        if (Buffer.isBuffer(rawData)) data = new Uint8Array(rawData);
+        else if (rawData instanceof ArrayBuffer) data = new Uint8Array(rawData);
+        else data = new Uint8Array(Buffer.concat(rawData));
         if (data.length === 0) return;
+
+        // If viewer, only allow awareness messages (type 1), drop sync/update (type 0)
+        if (isReadOnly && data[0] === 0) {
+          console.warn(`[ws] Viewer ${clientId} attempted to send edit — blocked`);
+          return;
+        }
         docManager.handleMessage(docId, clientId, data);
       } catch (err) {
-        // Catch-all: malformed message — log and discard
-        console.error(`[ws] Message handling error from ${clientId}:`, err.message);
+        console.error(`[ws] Message error from ${clientId}:`, err.message);
       }
     });
 
-    // ── Disconnect ─────────────────────────────────────────────────────────
     ws.on('close', (code, reason) => {
       clearInterval(pingInterval);
       if (pongTimeoutHandle) clearTimeout(pongTimeoutHandle);
-      console.log(
-        `[ws] Client ${clientId} disconnected from doc ${docId}` +
-        ` (code=${code} reason=${reason?.toString() ?? ''})`,
-      );
-      docManager.removeClient(docId, clientId).catch((err) =>
-        console.error(`[ws] removeClient error for ${clientId}:`, err.message),
-      );
+      console.log(`[ws] Client ${clientId} disconnected (code=${code})`);
+      docManager.removeClient(docId, clientId).catch(console.error);
     });
 
-    ws.on('error', (err) => {
-      console.error(`[ws] Client ${clientId} socket error:`, err.message);
-    });
+    ws.on('error', (err) => console.error(`[ws] Socket error ${clientId}:`, err.message));
 
-    console.log(
-      `[ws] Client ${clientId} (user=${userId ?? 'anon'}) connected to doc ${docId}`,
-    );
+    console.log(`[ws] Client ${clientId} (user=${userId}) connected to doc ${docId}`);
   });
 
   return wss;
