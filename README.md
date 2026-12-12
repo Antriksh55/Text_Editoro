@@ -1,193 +1,484 @@
-# Writeroom — Real-Time Collaborative Text Editor
+# Text_Editoro — Real-Time Collaborative Text Editor
 
 ![CI](https://github.com/Antriksh55/Text_Editoro/actions/workflows/ci.yml/badge.svg)
 
-is a full-stack collaborative text editor that allows multiple authenticated users to work on the same document in real time. It is built around Yjs CRDTs, WebSockets, and a ProseMirror-based rich-text editor to keep collaborators' documents consistent—even when edits happen at the same time or a user temporarily loses their internet connection.
+**Text_Editoro (Writeroom)** is a browser-based, full-stack collaborative text editor that allows multiple authenticated users to work on the same document at the same time. It combines a React and ProseMirror editing interface with **Yjs CRDT synchronization**, WebSockets, PostgreSQL persistence, and browser-based offline storage.
 
-The project explores a practical engineering challenge: how can multiple people edit one shared document at the same time without overwriting one another's work?
-Why we built this project
-Most basic text editors are designed around a single user. When people need to work together, they often exchange document copies, send revised files back and forth, or take turns editing. This creates familiar problems:
+The central engineering goal is to keep a shared document consistent when multiple people edit concurrently, while also supporting presence, sharing, document history, and recovery after temporary network interruptions.
 
-- Conflicting changes: two people may edit the same section, making it difficult to decide which version should be kept.
-- Slow collaboration: sharing updated files repeatedly interrupts the writing and review process.
-- Lost work during connectivity problems: a temporary network interruption can prevent changes from reaching the shared document.
-- Limited visibility: collaborators may not know who is currently viewing or editing a document.
-- Difficult recovery: users need a way to review earlier saved versions and recover content after an unwanted change.
-We built Text_Editoro to bring these collaboration needs into one browser-based workspace. Instead of treating collaboration as a sequence of file uploads, the application synchronizes document changes as users work.
-The problem it solves
-Text_Editoro addresses the problem of concurrent editing and document synchronization.
+---
 
-When two or more users edit a shared document, their changes can arrive at the server in different orders, overlap, or be sent again after a reconnect. A naïve implementation based on simply replacing the document's text can overwrite valid work.
+## Contents
 
-This project uses a Conflict-free Replicated Data Type (CRDT) through Yjs. CRDT updates are designed to merge consistently, so replicas can converge on the same document state without requiring users to manually resolve every simultaneous edit.
+- [Why we built this project](#why-we-built-this-project)
+- [The problem it solves](#the-problem-it-solves)
+- [How the application works](#how-the-application-works)
+- [System architecture](#system-architecture)
+- [Key features](#key-features)
+- [Technology stack](#technology-stack)
+- [Project structure](#project-structure)
+- [Getting started](#getting-started)
+- [Running the tests](#running-the-tests)
+- [Collaboration and synchronization design](#collaboration-and-synchronization-design)
+- [Current limitations](#current-limitations)
+- [Future improvements](#future-improvements)
 
-The application also addresses the surrounding workflow: user authentication, document access, collaborator presence, offline persistence, saved snapshots, and document export.
-How it works
+---
 
-1. Create or open a document — a signed-in user creates a document or opens one they can access.
-2. Connect to the collaboration session — the React client creates a Yjs document and connects to the Node.js server over WebSockets.
-3. Edit the document — users write and format content in the ProseMirror rich-text editor.
-4. Synchronize changes — Yjs produces document updates; the WebSocket layer distributes updates to connected collaborators.
-5. Merge concurrent edits — Yjs applies CRDT conflict-resolution rules so concurrent and reordered updates can converge.
-6. Show collaborator presence — awareness information is used to display other users and their cursor positions with names and colors.
-7. Persist and recover content — document state is stored in PostgreSQL as binary Yjs snapshots; versioned snapshots support document history and restoration.
-8. Continue through temporary disconnections — y-indexeddb stores local document state in the browser, allowing local edits to be retained and synchronized when the connection returns.
-                 ┌──────────────────────────────┐
-                 │        React Client          │
-                 │                              │
-                 │ ProseMirror Editor + Yjs     │
-                 │ Presence · Toolbar · History│
-                 │ Local persistence (IndexedDB)│
-                 └──────────────┬───────────────┘
-                                │
-                         WebSocket / HTTP
-                                │
-                 ┌──────────────▼───────────────┐
-                 │       Node.js Server         │
-                 │                              │
-                 │ Express REST API             │
-                 │ WebSocket collaboration      │
-                 │ Authentication & permissions │
-                 │ Yjs document manager         │
-                 └──────────────┬───────────────┘
-                                │
-                 ┌──────────────▼───────────────┐
-                 │          PostgreSQL          │
-                 │ Users · Documents · Access   │
-                 │ Binary document snapshots    │
-                 │ Version history              │
-                 └──────────────────────────────┘
+## Why we built this project
 
-           Optional Redis pub/sub for cross-instance
-                  Yjs update distribution
+Writing is often collaborative: students prepare reports together, teams draft project documents, and colleagues review shared content. In a traditional workflow, people may pass document files back and forth or take turns editing. That process can create multiple versions of the same document and make it difficult to know which copy is current.
 
-Key features
+We built Text_Editoro to explore how a shared editing workspace can make this process smoother. Instead of exchanging document copies, collaborators open the same document and see changes propagate while they work.
 
-- Real-time multi-user editing — multiple authenticated users can edit a shared document.
-- CRDT-based conflict handling — Yjs merges concurrent updates and supports consistent document state across clients.
-- Rich-text editing — ProseMirror supports paragraphs, headings, bold, italic, code, blockquotes, and ordered or bulleted lists.
-- Live collaborator presence — users can see collaborators represented by colored avatars and remote cursor labels.
-- Offline resilience — Yjs state is persisted locally with IndexedDB and synchronized when connectivity is restored.
-- Per-user undo and redo — collaborative undo/redo is integrated with Yjs.
-- Document sharing and roles — document owners can share access and manage editor/viewer permissions.
-- Version history — versioned snapshots can be listed and restored.
-- Markdown export — export the current document as a .md file.
-- Connection feedback — the interface indicates connected, reconnecting, and offline states.
-- Backend protections — JWT authentication, password hashing, HTTP security headers, API rate limiting, and WebSocket message throttling.
-- Automated tests — server tests cover synchronization behaviour, authentication, and concurrent/duplicate/reordered update scenarios.
-Technology stack
-Area Technologies Purpose
-Frontend React 18, JavaScript, JSX, CSS, Vite Application interface and client-side workflows
-Rich-text editor ProseMirror, y-prosemirror Structured document editing and Yjs integration
-Collaboration Yjs, y-websocket, y-protocols CRDT document state, synchronization, and awareness
-Offline storage y-indexeddb Local persistence and reconnect synchronization
-Backend Node.js, Express.js REST API and application server
-Real-time transport WebSocket (ws) Bidirectional collaboration updates
-Database PostgreSQL, pg Users, documents, permissions, and snapshots
-Authentication JSON Web Tokens, bcryptjs Authenticated sessions and password hashing
-Optional scaling Redis, ioredis Pub/sub relay of document updates between server instances
-Security Helmet, CORS, express-rate-limit HTTP security configuration and API request limiting
-Testing Jest Server and collaboration behaviour tests
-Dev environment Docker Compose, GitHub Actions Local PostgreSQL/Redis services and CI test workflow
+The project was also an opportunity to apply concepts that go beyond ordinary create-read-update-delete applications:
 
-Architecture
-The application is divided into two main parts:
-Client
-The React application handles authentication screens, the document dashboard, the editor, formatting controls, sharing, presence, connection status, and version history.
+- Real-time, bidirectional communication using WebSockets.
+- Distributed document state and conflict handling using CRDTs.
+- Local persistence for offline editing.
+- Durable storage of document state and version snapshots.
+- Authentication and document-level access control.
+- Automated tests for concurrent and reordered updates.
 
-The editor uses ProseMirror for structured rich-text editing. y-prosemirror binds the ProseMirror document to a Yjs XML fragment, while y-websocket transports collaboration updates. y-indexeddb persists the local Yjs document in the browser.
-Server
-The Node.js/Express server exposes authentication and document APIs. A WebSocket handler authenticates collaboration connections, checks document access, manages connection lifecycle and heartbeats, and limits message rates.
+## The problem it solves
 
-The DocManager maintains an in-memory Yjs document for each active document on a server instance. It loads persisted snapshots from PostgreSQL and saves updated document state and versioned snapshots.
-Data storage and optional Redis
-PostgreSQL stores application data and binary Yjs snapshots. Redis pub/sub can be enabled with REDIS_URL to relay Yjs document updates between multiple server instances. Redis is optional; without it, the application runs in single-instance mode.
-Project structure
+The main problem is **concurrent editing of one shared document**.
+
+Imagine two collaborators editing the same document while connected from different browsers. Their changes may overlap or reach the server in a different order from the order in which they were made. A simple implementation that replaces the entire document whenever an update arrives can overwrite another user's valid changes.
+
+Text_Editoro addresses this with **Yjs**, a CRDT (Conflict-free Replicated Data Type) framework. Yjs represents document changes as updates that can be merged. When replicas receive the necessary updates, they converge on a consistent document state without relying on a simple last-write-wins replacement of the entire document.
+
+The application also addresses related collaboration needs:
+
+| Common challenge | How Text_Editoro addresses it |
+|---|---|
+| Collaborators overwrite each other's edits | Yjs CRDT updates merge concurrent document changes. |
+| Users cannot see who else is editing | Awareness data displays collaborator presence and cursor information. |
+| Sharing document copies creates confusion | Users can share a document URL and collaborate in the same workspace. |
+| A temporary connection loss interrupts editing | `y-indexeddb` persists local Yjs state in the browser for offline continuity. |
+| Users need to recover an earlier document state | The application stores versioned document snapshots and provides history/restore functionality. |
+| The application needs durable document storage | PostgreSQL stores document metadata and binary Yjs snapshots. |
+
+## How the application works
+
+1. **Sign in or register.** A user authenticates through the React application. The backend uses password hashing and JWT-based authentication.
+2. **Create or open a document.** The dashboard lets the user access documents. The document API handles document operations and sharing.
+3. **Join the collaboration session.** The browser opens a WebSocket connection for the selected document. The server authenticates the connection and checks access.
+4. **Synchronize document state.** The client and server exchange Yjs synchronization messages so the client receives the document state it is missing.
+5. **Edit collaboratively.** ProseMirror provides the rich-text editing interface. `y-prosemirror` connects the editor's document model to Yjs.
+6. **Distribute updates.** Yjs updates travel through the WebSocket connection. The server applies updates to its in-memory document and broadcasts them to other connected clients for that document.
+7. **Display presence.** Yjs Awareness carries collaborator presence and cursor information to connected clients on the same server instance.
+8. **Persist changes.** The server saves document state to PostgreSQL and creates versioned snapshots for document history.
+9. **Handle temporary disconnections.** `y-indexeddb` keeps local document state in the browser. When connectivity returns, Yjs can synchronize the local state with the server.
+
+---
+
+## System architecture
+
+The following diagram is written in Mermaid. GitHub renders Mermaid diagrams directly when they are placed in a fenced `mermaid` code block.
+
+```mermaid
+flowchart TB
+    subgraph CLIENT["Frontend — React Client"]
+        UI["React Application"]
+        EDITOR["ProseMirror Rich-Text Editor"]
+        YCLIENT["Yjs Client"]
+        AWARENESS["Presence and Remote Cursors"]
+        IDB[("IndexedDB — Local Persistence")]
+
+        UI --> EDITOR
+        EDITOR <--> YCLIENT
+        YCLIENT <--> AWARENESS
+        YCLIENT <--> IDB
+    end
+
+    subgraph BACKEND["Backend — Node.js Server"]
+        API["Express REST API"]
+        AUTH["JWT Authentication and Access Checks"]
+        WS["WebSocket Collaboration Handler"]
+        DOC["Yjs Document Manager"]
+    end
+
+    subgraph DATA["Persistence and Optional Scaling"]
+        PG[("PostgreSQL")]
+        REDIS[("Redis Pub/Sub — Optional")]
+    end
+
+    UI <-->|HTTP / REST| API
+    API --> AUTH
+    AUTH <--> PG
+
+    YCLIENT <-->|WebSocket — Yjs Sync and Awareness| WS
+    WS --> AUTH
+    WS <--> DOC
+    DOC <--> PG
+    DOC <-->|Document update relay| REDIS
+
+    style CLIENT fill:#eaf2ff,stroke:#3973c6,color:#172b4d
+    style BACKEND fill:#e9f7ef,stroke:#27834a,color:#173b28
+    style DATA fill:#fff4df,stroke:#c58a20,color:#493510
+```
+
+### Architecture overview
+
+**Frontend — React**
+
+The client provides the authentication pages, document dashboard, editor page, formatting toolbar, sharing modal, collaborator presence, connection status, and version-history interface.
+
+**Editor and collaboration layer — ProseMirror + Yjs**
+
+ProseMirror manages structured rich-text editing. `y-prosemirror` binds the editor document to Yjs, while `y-websocket` provides the client-side WebSocket integration. `y-indexeddb` stores local Yjs data in the browser.
+
+**Backend — Node.js + Express + WebSocket**
+
+Express exposes the REST API for authentication and document operations. The WebSocket handler manages collaboration connections, authentication, message handling, and connection lifecycle. `DocManager` loads and maintains active Yjs documents, distributes updates, and coordinates persistence.
+
+**Database — PostgreSQL**
+
+PostgreSQL stores user and document information, document permissions, binary Yjs document snapshots, and versioned snapshots.
+
+**Optional scaling layer — Redis Pub/Sub**
+
+When `REDIS_URL` is configured, Redis pub/sub relays document updates between server instances. Redis is used as a message relay; it is not the durable document database. The current Redis relay handles document updates, not cross-instance awareness/cursor presence.
+
+### Collaboration data flow
+
+```mermaid
+sequenceDiagram
+    participant A as Collaborator A
+    participant S as Node.js / WebSocket Server
+    participant Y as Yjs Document Manager
+    participant DB as PostgreSQL
+    participant B as Collaborator B
+
+    A->>S: Connect to document WebSocket with JWT
+    S->>S: Authenticate user and check document access
+    S->>Y: Add client to document session
+    Y->>DB: Load saved document state if needed
+    DB-->>Y: Stored Yjs snapshot
+    Y-->>A: Initial synchronization state
+    A->>S: Send Yjs document update
+    S->>Y: Apply update to shared Y.Doc
+    Y-->>B: Broadcast update to other local clients
+    Y->>DB: Persist updated document snapshot
+    B-->>A: Both clients converge on shared document state
+```
+
+---
+
+## Key features
+
+- **Real-time collaborative editing:** Multiple authenticated users can edit the same document.
+- **CRDT-based synchronization:** Yjs merges concurrent document updates and helps replicas converge.
+- **Rich-text editing:** ProseMirror provides structured editing and formatting functionality.
+- **Live collaborator presence:** Awareness data supports collaborator indicators and remote cursor information.
+- **Offline continuity:** `y-indexeddb` persists local Yjs state in the browser and supports synchronization after reconnection.
+- **Per-user undo and redo:** Collaborative undo/redo is integrated with Yjs so a user's undo manager tracks that user's changes.
+- **Document sharing:** Users can share a document URL; the application implements link-based access behaviour.
+- **Document history:** Versioned snapshots can be viewed and restored through the history interface.
+- **Markdown export:** The current document can be exported as a Markdown file.
+- **Connection status:** The interface communicates connected, reconnecting, and offline states.
+- **Backend security controls:** JWT authentication, password hashing, HTTP security headers, API rate limiting, and WebSocket message throttling.
+- **Automated tests:** Server tests cover document synchronization, multi-client convergence, authentication, and update-ordering scenarios.
+
+## Technology stack
+
+| Layer | Technology | Role in the project |
+|---|---|---|
+| Frontend | React 18, JavaScript, JSX | Builds the browser application and UI. |
+| Frontend tooling | Vite | Runs the development server and builds the client. |
+| Rich-text editor | ProseMirror | Provides the structured document editing model. |
+| Editor collaboration binding | `y-prosemirror` | Connects ProseMirror with Yjs. |
+| CRDT | Yjs | Represents and merges collaborative document updates. |
+| WebSocket client | `y-websocket` | Connects the client to the collaboration server. |
+| Awareness | `y-protocols` | Encodes synchronization and awareness protocol messages. |
+| Offline persistence | `y-indexeddb` | Stores local Yjs document state in IndexedDB. |
+| Backend | Node.js, Express.js | Implements REST endpoints and server-side application logic. |
+| WebSocket server | `ws` | Handles real-time client connections and messages. |
+| Database | PostgreSQL, `pg` | Stores users, documents, permissions, and snapshots. |
+| Authentication | JSON Web Tokens, `bcryptjs` | Handles signed tokens and password hashing. |
+| Optional message relay | Redis, `ioredis` | Relays document updates between server instances. |
+| Security middleware | Helmet, CORS, `express-rate-limit` | Adds HTTP security headers, cross-origin configuration, and rate limits. |
+| Testing | Jest | Runs automated server and collaboration tests. |
+| Local infrastructure | Docker Compose | Starts PostgreSQL and Redis for local development. |
+| CI | GitHub Actions | Runs the server test suite on pushes and pull requests. |
+
+---
+
+## Project structure
+
+```text
 Text_Editoro/
+├── .github/
+│   └── workflows/
+│       └── ci.yml                 # GitHub Actions server-test workflow
 ├── client/
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.js
 │   └── src/
-│       ├── components/       # Toolbar, presence, sharing, history, status
-│       ├── context/           # Authentication context
-│       ├── editor/            # ProseMirror editor, schema, plugins, export
-│       ├── hooks/             # Collaboration document and routing hooks
-│       └── pages/             # Authentication, dashboard, editor pages
+│       ├── App.jsx
+│       ├── main.jsx
+│       ├── components/
+│       │   ├── ConnectionStatus.jsx
+│       │   ├── HistoryPanel.jsx
+│       │   ├── PresenceBar.jsx
+│       │   ├── ShareModal.jsx
+│       │   └── Toolbar.jsx
+│       ├── context/
+│       │   └── AuthContext.jsx
+│       ├── editor/
+│       │   ├── Editor.jsx
+│       │   ├── exportMarkdown.js
+│       │   ├── plugins.js
+│       │   └── schema.js
+│       ├── hooks/
+│       │   ├── useCollabDoc.js
+│       │   └── useRoute.js
+│       ├── pages/
+│       │   ├── AuthPage.jsx
+│       │   ├── Dashboard.jsx
+│       │   └── EditorPage.jsx
+│       ├── styles/
+│       │   └── global.css
+│       └── theme.js
 ├── server/
+│   ├── .env.example
+│   ├── package.json
+│   ├── jest.config.js
 │   └── src/
-│       ├── api/               # Authentication and document REST routes
-│       ├── auth/              # JWT and authentication middleware
-│       ├── db/                # PostgreSQL access and migrations
-│       ├── ws/                # WebSocket connection handling
-│       ├── yjs/               # Collaborative document manager
-│       └── __tests__/         # Server and collaboration tests
+│       ├── index.js
+│       ├── api/
+│       │   ├── auth.js
+│       │   └── documents.js
+│       ├── auth/
+│       │   ├── jwt.js
+│       │   └── middleware.js
+│       ├── db/
+│       │   ├── documents.js
+│       │   ├── migrate.js
+│       │   └── pool.js
+│       ├── ws/
+│       │   └── wsHandler.js
+│       ├── yjs/
+│       │   └── DocManager.js
+│       └── __tests__/
+│           ├── phase1.test.js
+│           ├── phase2.test.js
+│           ├── phase5-auth.test.js
+│           └── phase7-chaos.test.js
 ├── docs/
-│   ├── architecture.md        # Synchronization and system architecture
-│   ├── design-rationale.md    # UI and visual design decisions
-│   └── chaos-test-results.md  # Concurrent, duplicate, and reordered update tests
-├── .github/workflows/         # GitHub Actions CI
-├── docker-compose.yml         # PostgreSQL and Redis services
-└── package.json               # Root workspace scripts
-Getting started
-Prerequisites
+│   ├── architecture.md
+│   ├── chaos-test-results.md
+│   └── design-rationale.md
+├── docker-compose.yml
+└── README.md
+```
 
-- Node.js 18 or later
-- npm
-- Docker Desktop with Docker Compose, or a locally installed PostgreSQL instance
+---
 
-1. Clone the repository
-git clone <https://github.com/Antriksh55/Text_Editoro.git>
+## Getting started
+
+### Prerequisites
+
+- Node.js 18 or later.
+- npm.
+- Docker Desktop with Docker Compose, or a locally installed PostgreSQL instance.
+- Git.
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/Antriksh55/Text_Editoro.git
 cd Text_Editoro
-2. Install dependencies
-The root project uses npm workspaces for the client and server.
-npm install
-3. Start the supporting services
+```
+
+### 2. Start PostgreSQL and Redis
+
+From the project root, run:
+
+```bash
 docker compose up -d
-This starts PostgreSQL and Redis. Redis is optional for the default single-instance setup.
-4. Configure the server environment
-Create server/.env using server/.env.example as a starting point:
+```
+
+The Compose configuration starts:
+
+- PostgreSQL 16 on port `5432`.
+- Redis 7 on port `6379`.
+
+Redis is optional for a single-server development setup. PostgreSQL is required.
+
+### 3. Configure the backend environment
+
+Create a `.env` file inside the `server/` directory by copying the example:
+
+**macOS / Linux**
+
+```bash
+cp server/.env.example server/.env
+```
+
+**Windows PowerShell**
+
+```powershell
+Copy-Item server/.env.example server/.env
+```
+
+The example configuration is:
+
+```env
 PORT=3001
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/collab_editor
-JWT_SECRET=replace_with_a_long_random_secret
-CLIENT_ORIGIN=<http://localhost:5173>
+JWT_SECRET=change_me_to_a_long_random_string_in_production
+CLIENT_ORIGIN=http://localhost:5173
 NODE_ENV=development
 
+# Uncomment to enable Redis pub/sub for horizontal scaling
 # REDIS_URL=redis://localhost:6379
+```
 
-Use a strong, private JWT_SECRET outside local development. Do not commit your .env file.
-5. Run database migrations
-npm run db:migrate --workspace=server
-6. Start the backend
-npm run dev:server
-The server runs at <http://localhost:3001>.
-7. Start the frontend
-Open a second terminal from the project root:
-npm run dev:client
-Vite serves the client at <http://localhost:5173>.
-Tests
-Run the server test suite:
-npm run test:server
-The repository includes tests for document synchronization, multiple-client convergence, authentication, and resilience to duplicate and reordered Yjs updates. The documented chaos-test scenarios include ten simulated clients performing concurrent operations.
+For local development, the values above match the included Docker Compose PostgreSQL configuration. Before using the application outside local development, replace `JWT_SECRET` with a long, randomly generated secret and use appropriately secured database credentials. Do not commit your `.env` file.
 
-The GitHub Actions workflow runs the server test suite for pushes and pull requests targeting main or master.
-Design decisions worth exploring
+### 4. Install backend dependencies
 
-- Why Yjs instead of writing a custom synchronization algorithm? CRDT correctness is subtle. Using Yjs provides a mature foundation for merging distributed edits rather than relying on fragile last-write-wins replacement logic.
-- Why WebSockets? Collaborative editing needs low-latency, bidirectional communication while users are actively typing.
-- Why ProseMirror? It provides a structured rich-text document model and editing framework that can be integrated with Yjs.
-- Why IndexedDB? Browser-local persistence helps preserve edits when a user temporarily loses connectivity.
-- Why PostgreSQL? The application needs durable storage for users, document metadata, permissions, and binary snapshots.
-- Why Redis pub/sub? It provides a path for relaying document updates between server instances without requiring one shared in-memory Yjs document.
-Current limitations and future improvements
-This is a learning and portfolio project demonstrating collaborative application engineering; it is not presented as a production-ready document service.
+```bash
+cd server
+npm install
+```
 
-Known limitations documented in the project include:
+### 5. Run database migrations
 
-- JWTs have a seven-day expiry and no refresh or revocation mechanism. A revoked user's previously issued token may remain valid until it expires.
-- Registration does not currently include email verification.
-- Redis relays document updates between instances, but awareness/cursor presence is not relayed across instances.
-- Snapshot restoration and large-document performance need further hardening and testing.
-- The mobile interface is functional but is not yet fully touch-optimized.
-Potential next steps include short-lived access tokens with refresh/revocation, email verification, cross-instance awareness relay, stronger load testing, snapshot compaction/compression, and improved mobile editing.
-What this project demonstrates
-Text_Editoro is more than a basic CRUD editor. It brings together frontend engineering, backend APIs, authentication, database persistence, WebSocket communication, distributed state synchronization, offline-first behaviour, and automated testing.
+From the `server/` directory:
 
-It was built to understand and demonstrate how a real-time collaborative application can coordinate multiple users, preserve edits through connectivity interruptions, and keep shared document state consistent.
+```bash
+npm run db:migrate
+```
+
+### 6. Start the backend server
+
+Still inside `server/`:
+
+```bash
+npm run dev
+```
+
+The backend runs at:
+
+```text
+http://localhost:3001
+```
+
+### 7. Install and start the frontend
+
+Open a second terminal at the project root:
+
+```bash
+cd client
+npm install
+npm run dev
+```
+
+Vite serves the frontend at:
+
+```text
+http://localhost:5173
+```
+
+Open that address in your browser to use the application.
+
+---
+
+## Running the tests
+
+The server test suite uses Jest.
+
+From the project root:
+
+```bash
+cd server
+npm test
+```
+
+The test files are organized by test scenario:
+
+| Test file | Focus |
+|---|---|
+| `phase1.test.js` | Basic synchronization and persistence-related behaviour. |
+| `phase2.test.js` | Multi-client CRDT convergence. |
+| `phase5-auth.test.js` | Authentication and JWT security scenarios. |
+| `phase7-chaos.test.js` | Concurrent clients, duplicate updates, and reordered updates. |
+
+The repository's CI workflow installs server dependencies and runs the server test suite on pushes and pull requests targeting `main` or `master`. The workflow supplies test environment variables; its comments state that the tests mock the database, so a live PostgreSQL service is not required by that CI job.
+
+---
+
+## Collaboration and synchronization design
+
+### Why Yjs and CRDTs?
+
+A collaborative editor must account for updates that are created independently by different users. If the application simply replaces the stored document with the latest full text received, one collaborator's edit can overwrite another's.
+
+Yjs uses CRDT data structures to represent changes in a way that supports merging. The application sends Yjs synchronization updates between clients and the server. When replicas have received the updates they need, they can converge on the same document state.
+
+### Why WebSockets?
+
+HTTP request-response communication is useful for ordinary application operations, but continuous collaboration requires updates to travel in both directions while users are editing. WebSockets provide a persistent, bidirectional communication channel between the browser and server.
+
+### Why IndexedDB?
+
+A browser can temporarily lose network connectivity. `y-indexeddb` persists the local Yjs document state in browser storage, helping retain local edits while disconnected. When the connection is restored, Yjs synchronization can reconcile local and server state.
+
+### Why PostgreSQL?
+
+The application needs durable storage for user accounts, document metadata, permissions, and document snapshots. PostgreSQL stores the binary Yjs document state as well as versioned snapshots used by the history feature.
+
+### Why Redis?
+
+Each Node.js server instance maintains its own in-memory Yjs documents. When Redis is configured, pub/sub relays document updates between instances so clients connected to different instances can receive document changes. Redis is optional and is not used as the permanent document store.
+
+---
+
+## Current limitations
+
+This project demonstrates collaborative application engineering and is not represented as a fully production-hardened document service. The repository documents the following limitations:
+
+- **JWT lifecycle:** Tokens have a seven-day expiry and there is no refresh-token or revocation mechanism. A previously issued token can remain valid until expiry, including after logout or a permission change.
+- **Email verification:** Registration does not currently verify ownership of the supplied email address.
+- **Redis awareness relay:** Redis pub/sub relays document updates, but awareness/cursor presence is currently local to each server instance. Collaborators connected to different instances will not receive cross-instance cursor presence through Redis.
+- **Snapshot restoration:** Snapshot restoration applies a full Yjs update. Very large documents or long histories may need further optimization.
+- **Mobile experience:** The mobile layout is functional but is not yet fully optimized for touch-based editing.
+
+## Future improvements
+
+Potential next steps include:
+
+- Add short-lived access tokens and refresh-token rotation, with token revocation.
+- Add email verification and account recovery.
+- Relay Yjs awareness updates across server instances.
+- Improve snapshot compaction, restoration, and large-document performance.
+- Add broader load and reliability testing.
+- Improve the mobile editing experience.
+- Add more detailed operational monitoring and structured logging.
+
+---
+
+## What this project demonstrates
+
+Text_Editoro is not only a rich-text editor UI. It brings together several important areas of software engineering:
+
+- **Frontend engineering:** React, component-based UI, editor integration, and application state.
+- **Backend engineering:** Express APIs, authentication, access checks, and persistence.
+- **Real-time systems:** WebSocket connections and bidirectional message handling.
+- **Distributed data:** CRDT-based synchronization and concurrent update merging.
+- **Offline-first behaviour:** Browser persistence and reconnection synchronization.
+- **Database design:** PostgreSQL-backed document data and version snapshots.
+- **Scalability concepts:** Optional Redis pub/sub for cross-instance document-update delivery.
+- **Quality engineering:** Automated tests for authentication and collaboration scenarios.
+
+The project was built to understand how a shared editing application can coordinate multiple users, preserve work during temporary disconnections, and keep collaborative document state consistent.
+
+---
+
+## Repository
+
+**GitHub:** [Antriksh55/Text_Editoro](https://github.com/Antriksh55/Text_Editoro)
