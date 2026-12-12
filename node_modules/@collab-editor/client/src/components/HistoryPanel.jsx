@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import * as Y from 'yjs';
+import { apiFetch } from '../lib/api.js';
 
 function formatDate(str) {
   const d = new Date(str);
@@ -16,7 +17,7 @@ export default function HistoryPanel({ docId, token, ydoc, onClose }) {
 
   useEffect(() => {
     if (!docId || !token) return;
-    fetch(`/api/documents/${docId}/history`, {
+    apiFetch(`/api/documents/${docId}/history`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then(r => r.json())
@@ -31,7 +32,7 @@ export default function HistoryPanel({ docId, token, ydoc, onClose }) {
 
     setRestoring(snapshotId);
     try {
-      const res = await fetch(`/api/documents/${docId}/history/${snapshotId}`, {
+      const res = await apiFetch(`/api/documents/${docId}/history/${snapshotId}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`Server returned ${res.status}`);

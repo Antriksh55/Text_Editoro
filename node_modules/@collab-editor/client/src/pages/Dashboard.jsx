@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useRoute } from '../hooks/useRoute.js';
+import { apiFetch } from '../lib/api.js';
 
 function formatDate(dateStr) {
   const d   = new Date(dateStr);
@@ -21,10 +22,12 @@ export default function Dashboard({ theme, setTheme }) {
 
   const fetchDocs = useCallback(async () => {
     try {
-      const res = await fetch('/api/documents', {
+      const res = await apiFetch('/api/documents', {
         headers: { Authorization: `Bearer ${user.token}` },
       });
       if (res.ok) setDocs((await res.json()).documents ?? []);
+    } catch {
+      console.error('Unable to connect to server.');
     } finally { setLoading(false); }
   }, [user.token]);
 
@@ -33,19 +36,20 @@ export default function Dashboard({ theme, setTheme }) {
   async function createDocument() {
     setCreating(true);
     try {
-      const res = await fetch('/api/documents', {
+      const res = await apiFetch('/api/documents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
         body: JSON.stringify({ title: 'Untitled' }),
       });
       if (res.ok) navigate(`/doc/${(await res.json()).document.id}`);
-    } finally { setCreating(false); }
+    } catch { console.error('Unable to connect to server.'); }
+    finally { setCreating(false); }
   }
 
   async function deleteDoc(e, id) {
     e.stopPropagation(); e.preventDefault();
     if (!window.confirm('Delete this document?')) return;
-    await fetch(`/api/documents/${id}`, {
+    await apiFetch(`/api/documents/${id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${user.token}` },
     });

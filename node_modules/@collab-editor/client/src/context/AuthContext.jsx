@@ -1,19 +1,17 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { apiFetch, API_BASE } from '../lib/api.js';
 
 const AuthContext = createContext(null);
 
-const API = '/api/auth';
-
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
+  const [user, setUser]       = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // On mount, validate stored token
   useEffect(() => {
     const token = localStorage.getItem('wr_token');
     if (!token) { setLoading(false); return; }
 
-    fetch(`${API}/me`, { headers: { Authorization: `Bearer ${token}` } })
+    apiFetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.user) setUser({ ...data.user, token });
@@ -24,10 +22,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   const login = useCallback(async (email, password) => {
-    const res = await fetch(`${API}/login`, {
+    const res = await apiFetch('/api/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
+      body: { email, password },
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Login failed');
@@ -36,10 +33,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   const register = useCallback(async (email, password, displayName) => {
-    const res = await fetch(`${API}/register`, {
+    const res = await apiFetch('/api/auth/register', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, displayName }),
+      body: { email, password, displayName },
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Registration failed');

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useRoute } from '../hooks/useRoute.js';
 import { useCollabDoc } from '../hooks/useCollabDoc.js';
+import { apiFetch } from '../lib/api.js';
 import Editor from '../editor/Editor.jsx';
 import Toolbar from '../components/Toolbar.jsx';
 import ConnectionStatus from '../components/ConnectionStatus.jsx';
@@ -34,7 +35,7 @@ export default function EditorPage({ docId, theme, setTheme }) {
 
   useEffect(() => {
     if (!docId || !user?.token) return;
-    fetch(`/api/documents/${docId}`, { headers: { Authorization: `Bearer ${user.token}` } })
+    apiFetch(`/api/documents/${docId}`, { headers: { Authorization: `Bearer ${user.token}` } })
       .then(r => r.ok ? r.json() : null)
       .then(d => {
         if (d?.document?.title) setTitle(d.document.title);
@@ -45,7 +46,7 @@ export default function EditorPage({ docId, theme, setTheme }) {
 
   const saveTitle = useDebounce(async newTitle => {
     if (!newTitle.trim() || !user?.token) return;
-    await fetch(`/api/documents/${docId}`, {
+    await apiFetch(`/api/documents/${docId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
       body: JSON.stringify({ title: newTitle }),

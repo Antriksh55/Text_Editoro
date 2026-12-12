@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../lib/api.js';
 
 export default function ShareModal({ docId, token, docRole, onClose }) {
   const [members, setMembers]   = useState([]);
@@ -12,7 +13,7 @@ export default function ShareModal({ docId, token, docRole, onClose }) {
 
   // Load current members
   useEffect(() => {
-    fetch(`/api/documents/${docId}/members`, {
+    apiFetch(`/api/documents/${docId}/members`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then(r => r.ok ? r.json() : { members: [] })
@@ -26,13 +27,13 @@ export default function ShareModal({ docId, token, docRole, onClose }) {
     setLoading(true);
     try {
       // Find user by email first
-      const lookup = await fetch(`/api/auth/lookup?email=${encodeURIComponent(email)}`, {
+      const lookup = await apiFetch(`/api/auth/lookup?email=${encodeURIComponent(email)}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!lookup.ok) { setError('User not found with that email.'); return; }
       const { user } = await lookup.json();
 
-      const res = await fetch(`/api/documents/${docId}/share`, {
+      const res = await apiFetch(`/api/documents/${docId}/share`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ userId: user.id, role }),
@@ -49,13 +50,13 @@ export default function ShareModal({ docId, token, docRole, onClose }) {
 
   async function handleRoleChange(userId, newRole) {
     if (newRole === 'remove') {
-      await fetch(`/api/documents/${docId}/share/${userId}`, {
+      await apiFetch(`/api/documents/${docId}/share/${userId}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
       setMembers(prev => prev.filter(m => m.id !== userId));
     } else {
-      await fetch(`/api/documents/${docId}/share`, {
+      await apiFetch(`/api/documents/${docId}/share`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ userId, role: newRole }),

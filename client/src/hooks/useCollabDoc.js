@@ -2,10 +2,7 @@ import { useEffect, useRef, useCallback, useReducer } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
-
-const WS_SERVER_URL =
-  (window.location.protocol === 'https:' ? 'wss://' : 'ws://') +
-  window.location.host + '/ws/doc';
+import { getWsBase } from '../lib/api.js';
 
 export function useCollabDoc(docId, user) {
   const [, forceUpdate] = useReducer(x => x + 1, 0);
@@ -57,7 +54,7 @@ export function useCollabDoc(docId, user) {
     const doc      = new Y.Doc();
     const xml      = doc.getXmlFragment('prosemirror');
     const idb      = new IndexeddbPersistence(`wr-${docId}`, doc);
-    const provider = new WebsocketProvider(WS_SERVER_URL, docId, doc, {
+    const provider = new WebsocketProvider(getWsBase(), docId, doc, {
       params: { token },
       connect: true,
       // Disable automatic reconnect — we handle reconnect via React effect
