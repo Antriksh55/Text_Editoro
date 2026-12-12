@@ -75,48 +75,54 @@ The application also addresses related collaboration needs:
 
 ## System architecture
 
-The following diagram is written in Mermaid. GitHub renders Mermaid diagrams directly when they are placed in a fenced `mermaid` code block.
-
-```mermaid
-flowchart TB
-    subgraph CLIENT["Frontend — React Client"]
-        UI["React Application"]
-        EDITOR["ProseMirror Rich-Text Editor"]
-        YCLIENT["Yjs Client"]
-        AWARENESS["Presence and Remote Cursors"]
-        IDB[("IndexedDB — Local Persistence")]
-
-        UI --> EDITOR
-        EDITOR <--> YCLIENT
-        YCLIENT <--> AWARENESS
-        YCLIENT <--> IDB
-    end
-
-    subgraph BACKEND["Backend — Node.js Server"]
-        API["Express REST API"]
-        AUTH["JWT Authentication and Access Checks"]
-        WS["WebSocket Collaboration Handler"]
-        DOC["Yjs Document Manager"]
-    end
-
-    subgraph DATA["Persistence and Optional Scaling"]
-        PG[("PostgreSQL")]
-        REDIS[("Redis Pub/Sub — Optional")]
-    end
-
-    UI <-->|HTTP / REST| API
-    API --> AUTH
-    AUTH <--> PG
-
-    YCLIENT <-->|WebSocket — Yjs Sync and Awareness| WS
-    WS --> AUTH
-    WS <--> DOC
-    DOC <--> PG
-    DOC <-->|Document update relay| REDIS
-
-    style CLIENT fill:#eaf2ff,stroke:#3973c6,color:#172b4d
-    style BACKEND fill:#e9f7ef,stroke:#27834a,color:#173b28
-    style DATA fill:#fff4df,stroke:#c58a20,color:#493510
+```text
+Text_Editoro/
+├── Frontend — React Client
+│   ├── React Application
+│   │   ├── Authentication pages
+│   │   ├── Document dashboard
+│   │   ├── Editor page
+│   │   └── Sharing and history interfaces
+│   ├── ProseMirror Rich-Text Editor
+│   ├── Yjs Client
+│   │   ├── y-prosemirror — editor synchronization
+│   │   ├── y-websocket — real-time transport
+│   │   └── y-indexeddb — offline persistence
+│   └── Presence and Remote Cursors
+│       └── Yjs Awareness
+│
+├── Communication
+│   ├── HTTP / REST
+│   │   └── Express REST API
+│   └── WebSocket
+│       ├── Yjs synchronization
+│       └── Presence and awareness
+│
+├── Backend — Node.js Server
+│   ├── Express REST API
+│   │   ├── Authentication routes
+│   │   ├── Document routes
+│   │   └── JWT authentication
+│   ├── WebSocket Collaboration Handler
+│   │   ├── Connection authentication
+│   │   ├── Access control
+│   │   ├── Message handling
+│   │   └── Heartbeat and rate limiting
+│   └── Yjs Document Manager
+│       ├── In-memory Y.Doc instances
+│       ├── Synchronization state
+│       ├── Local client broadcasting
+│       └── Snapshot scheduling
+│
+└── Persistence and Scaling
+    ├── PostgreSQL
+    │   ├── Users
+    │   ├── Documents and permissions
+    │   ├── Binary Yjs snapshots
+    │   └── Versioned history snapshots
+    └── Redis Pub/Sub — Optional
+        ├── Document update relay
+        └── Cross-instance update propagation
 ```
 
 ### Architecture overview
@@ -143,25 +149,48 @@ When `REDIS_URL` is configured, Redis pub/sub relays document updates between se
 
 ### Collaboration data flow
 
-```mermaid
-sequenceDiagram
-    participant A as Collaborator A
-    participant S as Node.js / WebSocket Server
-    participant Y as Yjs Document Manager
-    participant DB as PostgreSQL
-    participant B as Collaborator B
-
-    A->>S: Connect to document WebSocket with JWT
-    S->>S: Authenticate user and check document access
-    S->>Y: Add client to document session
-    Y->>DB: Load saved document state if needed
-    DB-->>Y: Stored Yjs snapshot
-    Y-->>A: Initial synchronization state
-    A->>S: Send Yjs document update
-    S->>Y: Apply update to shared Y.Doc
-    Y-->>B: Broadcast update to other local clients
-    Y->>DB: Persist updated document snapshot
-    B-->>A: Both clients converge on shared document state
+```text
+Collaborative editing session
+├── 1. Collaborator A
+│   ├── Open a document in the React client
+│   └── Connect to /ws/doc/:docId with a JWT
+│
+├── 2. Node.js / WebSocket Server
+│   ├── Authenticate the JWT
+│   ├── Check the user's document role
+│   ├── Reject viewer edits when required
+│   └── Add the client to the Yjs document session
+│
+├── 3. Yjs Document Manager
+│   ├── Load the saved Yjs snapshot from PostgreSQL if needed
+│   ├── Maintain the in-memory Y.Doc
+│   └── Send sync step 1 and step 2 to Collaborator A
+│
+├── 4. PostgreSQL
+│   ├── Return the stored Yjs snapshot
+│   └── Persist updated and versioned snapshots later
+│
+├── 5. Initial synchronization
+│   └── Collaborator A receives the current shared document state
+│
+├── 6. Editing update
+│   ├── Collaborator A sends a binary Yjs update
+│   ├── WebSocket server forwards the update to DocManager
+│   ├── DocManager applies the update to the shared Y.Doc
+│   └── DocManager broadcasts the update to local clients
+│
+├── 7. Cross-instance relay — Optional
+│   └── Redis pub/sub distributes document updates to other server instances
+│
+├── 8. Collaborator B
+│   ├── Receive the Yjs update
+│   ├── Apply it to the local Y.Doc
+│   └── Render the converged ProseMirror document state
+│
+└── 9. Persistence
+    ├── Schedule a debounced PostgreSQL snapshot
+    ├── Save versioned history for changed content
+    └── Restore the state after reconnect or server reload
 ```
 
 ---
